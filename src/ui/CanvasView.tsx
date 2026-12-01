@@ -1,0 +1,579 @@
+import { useEffect, useRef, useState } from 'react';
+import { useStore } from '../state/projectStore';
+import { getFrame, invalidateAssets } from '../app/renderer';
+import { setAssetReadyHandler } from '../app/assets';
+import { scene } from '../app/scene';
+import { compose, imageDataCanvas } from '../io/compose';
+import { axisPoint, projectToAxis } from '../engine/compile';
+import { invalidateAxis, regionState } from '../state/regions';
+import { floodRegion, growIntoLines, magicWand, paintCircle, refineWand, tubeFromLine } from '../sources/region/regionFill';
+import { rgbToHex } from '../engine/color';
+import type { Step, Vec2 } from '../types';
+import { partName } from '../types';
+
+interface View { zoom: number; ox: number; oy: number }
+
+const tintCache = new Map<string, HTMLCanvasElement>();
+function partTint(key: string, partIndex: number, color: [number, number, number, number]): HTMLCanvasElement | null {
+  const b = scene.bundle;
+  if (!b || partIndex < 0) return null;
+  const ck = `${b.key}:${key}:${partIndex}:${color.join(',')}`;
+  let c = tintCache.get(ck);
+  if (c) return c;
+  const { cf } = b;
+  const img = new ImageData(cf.width, cf.height);
+  const list = cf.partPixels[partIndex];
+  for (let n = 0; n < list.length; n++) {
+    const g = cf.pix[list[n]] * 4;
+    img.data[g] = color[0]; img.data[g + 1] = color[1]; img.data[g + 2] = color[2]; img.data[g + 3] = color[3];
+  }
+  c = imageDataCanvas(img);
+  if (tintCache.size > 40) tintCache.clear();
+  tintCache.set(ck, c);
+  return c;
+}
+
+let photoCanvas: { v: number; c: HTMLCanvasElement } | null = null;
+let lineCanvas: { v: number; c: HTMLCanvasElement } | null = null;
+
+export function CanvasView() {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const view = useRef<View>({ zoom: 0.4, ox: 0, oy: 0 });
+  const drag = useRef<null | { kind: string; sx: number; sy: number; ox: number; oy: number; data?: any }>(null);
+  const spaceDown = useRef(false);
+  const mouseWorld = useRef<Vec2 | null>(null);
+  const scaleClicks = useRef<Vec2[]>([]);
+  const lineClicks = useRef<Vec2[]>([]);
+  const brushTrail = useRef<Vec2[]>([]);
+  const [assetTick, setAssetTick] = useState(0);
+  const [cursor, setCursor] = useState('default');
+
+  const doc = useStore((s) => s.doc);
+  const ui = useStore((s) => s.ui);
+
+  useEffect(() => {
+    setAssetReadyHandler(() => { invalidateAssets(); setAssetTick((t) => t + 1); });
+  }, []);
+
+  // ───── 렌더 ─────
+  useEffect(() => {
+    const id = requestAnimationFrame(() => {
+      const st = useStore.getState();
+      const b = getFrame(st.doc.source, st.ui.regionVersion);
+      scene.bundle = b;
+      if (!b) { scene.width = 0; draw(); return; }
+      const { cf } = b;
+      const W = cf.width, H = cf.height;
+      const fitNeeded = scene.width !== W || scene.height !== H;
+      scene.width = W; scene.height = H;
+      for (const c of [scene.after, scene.before, scene.frameLayer]) if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+      const steps = st.doc.steps;
+      const upTo = st.ui.upTo ?? steps.length;
+      const opts = { showTape: st.ui.showTape, edgeShadow: st.ui.edgeShadow, hiddenParts: st.ui.hiddenParts };
+      const rd = regionState.data;
+      let photo: HTMLCanvasElement | null = null, lineArt: HTMLCanvasElement | null = null;
+      if (st.doc.source.kind === 'photo' && rd) {
+        if (!photoCanvas || photoCanvas.v !== st.ui.regionVersion) photoCanvas = { v: st.ui.regionVersion, c: imageDataCanvas(rd.image, photoCanvas?.c) };
+        photo = photoCanvas.c;
+      }
+      if (st.doc.source.kind === 'drawing' && rd?.lineArt && st.ui.showLineArt) {
+        if (!lineCanvas || lineCanvas.v !== st.ui.regionVersion) lineCanvas = { v: st.ui.regionVersion, c: imageDataCanvas(rd.lineArt, lineCanvas?.c) };
+        lineArt = lineCanvas.c;
+      }
+      const base = { width: W, height: H, background: st.ui.background, wheels: b.wheels, showWheels: st.ui.showWheels && st.doc.source.kind === 'parametric', photo, lineArt };
+      const out = b.sim.render(steps, upTo, opts);
+      imageDataCanvas(new ImageData(out.rgba, W, H), scene.frameLayer);
+      compose(scene.after.getContext('2d')!, { ...base, frame: scene.frameLayer });
+      if (st.ui.compare) {
+        const o2 = b.sim.render(steps, 0, opts);
+        imageDataCanvas(new ImageData(o2.rgba, W, H), scene.frameLayer);
+        compose(scene.before.getContext('2d')!, { ...base, frame: scene.frameLayer });
+      }
+      useStore.getState().setUi({ renderMs: Math.round(out.ms), renderTick: useStore.getState().ui.renderTick + 1 });
+      if (fitNeeded) fit();
+      draw();
+    });
+    return () => cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc.source, doc.steps, ui.upTo, ui.showTape, ui.edgeShadow, ui.hiddenParts, ui.background, ui.showWheels, ui.showLineArt, ui.compare, ui.regionVersion, assetTick]);
+
+  useEffect(() => { draw(); });
+
+  useEffect(() => {
+    const el = wrapRef.current!;
+    const ro = new ResizeObserver(() => { resize(); draw(); });
+    ro.observe(el);
+    scene.redraw = draw;
+    scene.fit = () => { fit(); draw(); };
+    const kd = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) { spaceDown.current = true; setCursor('grab'); e.preventDefault(); }
+    };
+    const ku = (e: KeyboardEvent) => { if (e.code === 'Space') { spaceDown.current = false; setCursor('default'); } };
+    window.addEventListener('keydown', kd);
+    window.addEventListener('keyup', ku);
+    return () => { ro.disconnect(); window.removeEventListener('keydown', kd); window.removeEventListener('keyup', ku); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function resize() {
+    const c = canvasRef.current!, w = wrapRef.current!;
+    const dpr = window.devicePixelRatio || 1;
+    c.width = Math.round(w.clientWidth * dpr);
+    c.height = Math.round(w.clientHeight * dpr);
+    c.style.width = w.clientWidth + 'px';
+    c.style.height = w.clientHeight + 'px';
+  }
+
+  function fit() {
+    const w = wrapRef.current;
+    if (!w || !scene.width) return;
+    const z = Math.min(w.clientWidth / scene.width, w.clientHeight / scene.height) * 0.96;
+    view.current = { zoom: z, ox: (w.clientWidth - scene.width * z) / 2, oy: (w.clientHeight - scene.height * z) / 2 };
+  }
+
+  const toWorld = (e: { clientX: number; clientY: number }): Vec2 => {
+    const r = canvasRef.current!.getBoundingClientRect();
+    const v = view.current;
+    return { x: (e.clientX - r.left - v.ox) / v.zoom, y: (e.clientY - r.top - v.oy) / v.zoom };
+  };
+  const toScreen = (p: Vec2): Vec2 => ({ x: p.x * view.current.zoom + view.current.ox, y: p.y * view.current.zoom + view.current.oy });
+
+  function selected(): Step | null {
+    const s = useStore.getState();
+    return s.doc.steps.find((x) => x.id === s.ui.selectedStepId) ?? null;
+  }
+
+  function draw() {
+    const c = canvasRef.current;
+    if (!c) return;
+    const ctx = c.getContext('2d')!;
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#2a2d33';
+    ctx.fillRect(0, 0, c.width, c.height);
+    if (!scene.width) {
+      ctx.fillStyle = '#aab';
+      ctx.font = `${14 * dpr}px sans-serif`;
+      ctx.textAlign = 'center';
+      const msg = useStore.getState().doc.source.kind === 'parametric' ? '' : '왼쪽 "프레임" 탭에서 파트를 선택하고 이미지 위를 클릭해 영역을 지정하세요';
+      ctx.fillText(msg, c.width / 2, c.height / 2);
+      if (regionState.data) {
+        // 아직 파트가 없어도 원본 이미지는 보여준다
+        const rd = regionState.data;
+        const v = view.current;
+        if (!photoCanvas || photoCanvas.v !== -1) photoCanvas = { v: -1, c: imageDataCanvas(rd.image) };
+        if (v.zoom === 0.4 && v.ox === 0) {
+          const w = wrapRef.current!;
+          const z = Math.min(w.clientWidth / rd.width, w.clientHeight / rd.height) * 0.96;
+          view.current = { zoom: z, ox: (w.clientWidth - rd.width * z) / 2, oy: (w.clientHeight - rd.height * z) / 2 };
+        }
+        ctx.setTransform(dpr * view.current.zoom, 0, 0, dpr * view.current.zoom, dpr * view.current.ox, dpr * view.current.oy);
+        ctx.drawImage(photoCanvas.c, 0, 0);
+        drawOverlays(ctx, dpr);
+      }
+      return;
+    }
+    const st = useStore.getState();
+    const v = view.current;
+    ctx.setTransform(dpr * v.zoom, 0, 0, dpr * v.zoom, dpr * v.ox, dpr * v.oy);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = 20;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, scene.width, scene.height);
+    ctx.shadowBlur = 0;
+    ctx.drawImage(scene.after, 0, 0);
+    if (st.ui.compare) {
+      const splitX = scene.width * st.ui.comparePos;
+      ctx.save();
+      ctx.beginPath(); ctx.rect(0, 0, splitX, scene.height); ctx.clip();
+      ctx.drawImage(scene.before, 0, 0);
+      ctx.restore();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 3 / v.zoom;
+      ctx.beginPath(); ctx.moveTo(splitX, 0); ctx.lineTo(splitX, scene.height); ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(splitX, scene.height / 2, 14 / v.zoom, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#333'; ctx.font = `${12 / v.zoom}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('⇔', splitX, scene.height / 2);
+      ctx.font = `bold ${14 / v.zoom}px sans-serif`; ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.textAlign = 'left'; ctx.fillText('BEFORE', 12 / v.zoom, 20 / v.zoom);
+      ctx.textAlign = 'right'; ctx.fillText('AFTER', scene.width - 12 / v.zoom, 20 / v.zoom);
+    }
+    drawOverlays(ctx, dpr);
+  }
+
+  function drawOverlays(ctx: CanvasRenderingContext2D, _dpr: number) {
+    const st = useStore.getState();
+    const v = view.current;
+    const b = scene.bundle;
+    const lw = 1.5 / v.zoom;
+    const regionMode = st.doc.source.kind !== 'parametric';
+    if (b) {
+      const hp = st.ui.hoverPart ? b.cf.partIds.indexOf(st.ui.hoverPart) : -1;
+      const tint = partTint('hover', hp, [40, 200, 255, 90]);
+      if (tint) ctx.drawImage(tint, 0, 0);
+      if (regionMode && st.ui.tool.startsWith('region')) {
+        const ap = b.cf.partIds.indexOf(st.ui.activePart);
+        const t2 = partTint('active', ap, [255, 120, 30, 110]);
+        if (t2) ctx.drawImage(t2, 0, 0);
+        // 추정 축 표시
+        b.cf.partAxis.forEach((ax) => {
+          ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = lw; ctx.setLineDash([6 / v.zoom, 4 / v.zoom]);
+          for (const s of ax) { ctx.beginPath(); ctx.moveTo(s.p0.x, s.p0.y); ctx.lineTo(s.p1.x, s.p1.y); ctx.stroke(); }
+          ctx.setLineDash([]);
+        });
+      }
+    }
+    const s = selected();
+    const handle = (p: Vec2, color = '#ff3d7f', r = 7) => {
+      ctx.fillStyle = color; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 / v.zoom;
+      ctx.beginPath(); ctx.arc(p.x, p.y, r / v.zoom, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    };
+    if (s?.type === 'mask' && s.shape.kind === 'polygon') {
+      const pts = s.shape.points;
+      if (pts.length) {
+        ctx.strokeStyle = '#ff3d7f'; ctx.lineWidth = lw; ctx.setLineDash([5 / v.zoom, 4 / v.zoom]);
+        ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+        if (st.ui.tool === 'polygon' && mouseWorld.current) ctx.lineTo(mouseWorld.current.x, mouseWorld.current.y);
+        ctx.closePath(); ctx.stroke(); ctx.setLineDash([]);
+        pts.forEach((p) => handle(p, '#ff3d7f', 5));
+      }
+    }
+    if (s?.type === 'paint' && s.coverage?.type === 'linear') {
+      const { from, to } = s.coverage;
+      ctx.strokeStyle = '#ffd43d'; ctx.lineWidth = 2 / v.zoom;
+      ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
+      handle(from, '#888'); handle(to, '#ffd43d');
+      ctx.fillStyle = '#fff'; ctx.font = `${12 / v.zoom}px sans-serif`;
+      ctx.fillText('도료 없음', from.x + 10 / v.zoom, from.y - 10 / v.zoom);
+      ctx.fillText('완전 도장', to.x + 10 / v.zoom, to.y - 10 / v.zoom);
+    }
+    const pl = s?.type === 'decal' ? s.decal : s?.type === 'mask' && s.shape.kind === 'text' ? s.shape.placement : null;
+    if (pl && b) {
+      const pi = b.cf.partIds.indexOf(pl.anchor.part);
+      const ap = pi >= 0 ? axisPoint(b.cf, pi, pl.anchor.t, pl.anchor.offset) : null;
+      if (ap) handle(ap.p, '#3dd6ff', 8);
+    }
+    if (st.ui.tool === 'regionLine') {
+      lineClicks.current.forEach((p) => handle(p, '#ff8c28', 5));
+      if (lineClicks.current.length === 1 && mouseWorld.current) {
+        ctx.strokeStyle = '#ff8c28'; ctx.lineWidth = lw;
+        ctx.beginPath(); ctx.moveTo(lineClicks.current[0].x, lineClicks.current[0].y); ctx.lineTo(mouseWorld.current.x, mouseWorld.current.y); ctx.stroke();
+      }
+    } else lineClicks.current = [];
+    if (st.ui.tool === 'scale') {
+      scaleClicks.current.forEach((p) => handle(p, '#ffd43d', 5));
+      if (scaleClicks.current.length === 1 && mouseWorld.current) {
+        ctx.strokeStyle = '#ffd43d'; ctx.lineWidth = lw;
+        ctx.beginPath(); ctx.moveTo(scaleClicks.current[0].x, scaleClicks.current[0].y); ctx.lineTo(mouseWorld.current.x, mouseWorld.current.y); ctx.stroke();
+      }
+    }
+    if (brushTrail.current.length) {
+      ctx.fillStyle = st.ui.tool === 'regionErase' ? 'rgba(255,60,60,0.45)' : 'rgba(255,140,40,0.45)';
+      for (const p of brushTrail.current) { ctx.beginPath(); ctx.arc(p.x, p.y, st.ui.brushSize, 0, Math.PI * 2); ctx.fill(); }
+    }
+    if (mouseWorld.current && (st.ui.tool === 'brush' || st.ui.tool === 'regionBrush' || st.ui.tool === 'regionErase')) {
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = lw;
+      ctx.beginPath(); ctx.arc(mouseWorld.current.x, mouseWorld.current.y, st.ui.brushSize, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  // ───── 입력 ─────
+  function hitHandle(p: Vec2, h: Vec2, r = 10) { return Math.hypot(p.x - h.x, p.y - h.y) * view.current.zoom < r; }
+
+  function onPointerDown(e: React.PointerEvent) {
+    (e.target as Element).setPointerCapture(e.pointerId);
+    const st = useStore.getState();
+    const w = toWorld(e);
+    const v = view.current;
+    if (e.button === 1 || e.button === 2 || spaceDown.current) {
+      drag.current = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: v.ox, oy: v.oy };
+      return;
+    }
+    // 비교 슬라이더
+    if (st.ui.compare && Math.abs(w.x - scene.width * st.ui.comparePos) * v.zoom < 14) {
+      drag.current = { kind: 'compare', sx: 0, sy: 0, ox: 0, oy: 0 };
+      return;
+    }
+    const s = selected();
+    const b = scene.bundle;
+    // 핸들 드래그
+    if (s?.type === 'paint' && s.coverage?.type === 'linear') {
+      if (hitHandle(w, s.coverage.from)) { drag.current = { kind: 'fadeFrom', sx: 0, sy: 0, ox: 0, oy: 0 }; return; }
+      if (hitHandle(w, s.coverage.to)) { drag.current = { kind: 'fadeTo', sx: 0, sy: 0, ox: 0, oy: 0 }; return; }
+    }
+    if (s?.type === 'mask' && s.shape.kind === 'polygon' && st.ui.tool !== 'polygon') {
+      const idx = s.shape.points.findIndex((p) => hitHandle(w, p, 8));
+      if (idx >= 0) { drag.current = { kind: 'polyPt', sx: 0, sy: 0, ox: 0, oy: 0, data: idx }; return; }
+    }
+    const pl = s?.type === 'decal' ? s.decal : s?.type === 'mask' && s.shape.kind === 'text' ? s.shape.placement : null;
+    if (pl && b) {
+      const pi = b.cf.partIds.indexOf(pl.anchor.part);
+      const ap = pi >= 0 ? axisPoint(b.cf, pi, pl.anchor.t, pl.anchor.offset) : null;
+      if ((ap && hitHandle(w, ap.p, 12)) || st.ui.tool === 'decal') { drag.current = { kind: 'decal', sx: 0, sy: 0, ox: 0, oy: 0 }; moveDecal(w); return; }
+    }
+
+    switch (st.ui.tool) {
+      case 'polygon':
+        if (s?.type === 'mask' && s.shape.kind === 'polygon') {
+          st.updateStep(s.id, (x) => (x.type === 'mask' && x.shape.kind === 'polygon' ? { ...x, shape: { ...x.shape, points: [...x.shape.points, w] } } : x), 'poly');
+        }
+        return;
+      case 'brush':
+        if (s?.type === 'mask' && s.shape.kind === 'brush') {
+          const strokeKey = 'brush' + Date.now();
+          st.updateStep(s.id, (x) => (x.type === 'mask' && x.shape.kind === 'brush' ? { ...x, shape: { ...x.shape, strokes: [...x.shape.strokes, { points: [w], radius: st.ui.brushSize }] } } : x), strokeKey);
+          drag.current = { kind: 'brush', sx: 0, sy: 0, ox: 0, oy: 0, data: strokeKey };
+        }
+        return;
+      case 'fade':
+        if (s?.type === 'paint') {
+          st.updateStep(s.id, (x) => (x.type === 'paint' ? { ...x, coverage: { type: 'linear', from: w, to: w, noise: x.coverage?.noise ?? 0.3 } } : x), 'fade');
+          drag.current = { kind: 'fadeTo', sx: 0, sy: 0, ox: 0, oy: 0 };
+        }
+        return;
+      case 'eyedropper': {
+        const x = Math.floor(w.x), y = Math.floor(w.y);
+        if (x < 0 || y < 0 || x >= scene.width || y >= scene.height) return;
+        const d = scene.after.getContext('2d')!.getImageData(x, y, 1, 1).data;
+        const hex = rgbToHex([d[0] / 255, d[1] / 255, d[2] / 255]);
+        if (s?.type === 'paint') { st.updateStep(s.id, (z) => (z.type === 'paint' ? { ...z, paint: { ...z.paint, color: hex } } : z)); st.pushRecentColor(hex); }
+        st.setUi({ status: `스포이드: ${hex}`, tool: 'pan' });
+        return;
+      }
+      case 'region': regionClick(w, e.altKey); return;
+      case 'regionLine': {
+        lineClicks.current.push(w);
+        if (lineClicks.current.length === 2) {
+          const [a, c] = lineClicks.current;
+          lineClicks.current = [];
+          const rd = regionState.data;
+          if (rd) {
+            const res = tubeFromLine(rd.image, a, c, { tol: st.ui.wandTol, barrier: rd.kind === 'drawing' ? rd.barrier : null });
+            if (!res) st.setUi({ status: '튜브 경계를 찾지 못했습니다. 튜브 중심선 양 끝을 클릭하세요' });
+            else applyRegion(res.mask, e.altKey, true);
+          }
+        }
+        draw();
+        return;
+      }
+      case 'regionBrush':
+      case 'regionErase':
+        brushTrail.current = [w];
+        regionPaint(w);
+        drag.current = { kind: 'regionBrush', sx: 0, sy: 0, ox: 0, oy: 0 };
+        return;
+      case 'scale': {
+        scaleClicks.current.push(w);
+        if (scaleClicks.current.length === 2) {
+          const [a, c] = scaleClicks.current;
+          const px = Math.hypot(c.x - a.x, c.y - a.y);
+          const mm = parseFloat(prompt('두 점 사이 실제 길이(mm)를 입력하세요', '500') ?? '');
+          scaleClicks.current = [];
+          if (mm > 0 && px > 2 && st.doc.source.kind !== 'parametric') {
+            st.setDoc((d) => (d.source.kind === 'parametric' ? d : { ...d, source: { ...d.source, scale: mm / px, scaleSet: true } }));
+            st.setUi({ status: `스케일: ${(mm / px).toFixed(3)} mm/px`, tool: 'pan' });
+          }
+        }
+        draw();
+        return;
+      }
+      default:
+        drag.current = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: v.ox, oy: v.oy };
+    }
+  }
+
+  function moveDecal(w: Vec2) {
+    const st = useStore.getState();
+    const s = selected();
+    const b = scene.bundle;
+    if (!s || !b) return;
+    const part = s.type === 'decal' ? s.decal.anchor.part : s.type === 'mask' && s.shape.kind === 'text' ? s.shape.placement.anchor.part : null;
+    if (!part) return;
+    const pi = b.cf.partIds.indexOf(part);
+    if (pi < 0) return;
+    const pr = projectToAxis(b.cf, pi, w);
+    const anchor = { part, t: Math.round(pr.t * 1000) / 1000, offset: Math.round(pr.offset * 10) / 10 };
+    st.updateStep(s.id, (x) => {
+      if (x.type === 'decal') return { ...x, decal: { ...x.decal, anchor } };
+      if (x.type === 'mask' && x.shape.kind === 'text') return { ...x, shape: { ...x.shape, placement: { ...x.shape.placement, anchor } } };
+      return x;
+    }, 'decalmove');
+  }
+
+  function regionClick(w: Vec2, subtract: boolean) {
+    const st = useStore.getState();
+    const rd = regionState.data;
+    if (!rd) return;
+    const x = Math.floor(w.x), y = Math.floor(w.y);
+    if (x < 0 || y < 0 || x >= rd.width || y >= rd.height) return;
+    let region: Uint8Array | null;
+    if (rd.kind === 'drawing') {
+      region = floodRegion(rd.barrier!, rd.width, rd.height, x, y);
+      if (!region) { st.setUi({ status: '선 위이거나 닫히지 않은 영역입니다 (틈 메우기 값을 올려 보세요)' }); return; }
+      region = growIntoLines(region, rd.barrier!, rd.width, rd.height, st.ui.gapClose + 1);
+    } else {
+      region = refineWand(magicWand(rd.image, x, y, st.ui.wandTol, st.ui.wandRadius), rd.image, x, y, st.ui.wandTol);
+    }
+    applyRegion(region, subtract, false);
+  }
+
+  /** 영역을 활성 파트에 추가/제거. overwrite=true 면 다른 파트 영역도 가져옴 */
+  function applyRegion(region: Uint8Array, subtract: boolean, overwrite: boolean) {
+    const st = useStore.getState();
+    const rd = regionState.data;
+    if (!rd) return;
+    const id = st.ui.activePart;
+    const prev = rd.masks.get(id);
+    const next = prev ? prev.slice() : new Uint8Array(rd.width * rd.height);
+    // 이미 다른 파트에 지정된 픽셀은 건드리지 않음 (덮어쓰려면 브러시 사용)
+    const others = Array.from(rd.masks.entries()).filter(([oid]) => oid !== id).map(([, m]) => m);
+    let count = 0;
+    for (let i = 0; i < next.length; i++) {
+      if (!region[i]) continue;
+      if (subtract) { if (next[i]) { next[i] = 0; count++; } continue; }
+      let taken = false;
+      for (const m of others) if (m[i]) { if (overwrite) m[i] = 0; else { taken = true; break; } }
+      if (taken || next[i]) continue;
+      next[i] = 255;
+      count++;
+    }
+    if (prev) invalidateAxis(prev);
+    if (overwrite) others.forEach((m) => invalidateAxis(m));
+    rd.masks.set(id, next);
+    st.setUi({ status: `${partName(id)}: ${subtract ? '-' : '+'}${count.toLocaleString()} px` });
+    st.bumpRegions();
+  }
+
+  function regionPaint(w: Vec2) {
+    const st = useStore.getState();
+    const rd = regionState.data;
+    if (!rd) return;
+    const id = st.ui.activePart;
+    let m = rd.masks.get(id);
+    if (!m) { m = new Uint8Array(rd.width * rd.height); rd.masks.set(id, m); }
+    const erase = st.ui.tool === 'regionErase';
+    paintCircle(m, rd.width, rd.height, w.x, w.y, st.ui.brushSize, erase ? 0 : 255);
+    if (!erase) rd.masks.forEach((o, oid) => { if (oid !== id) paintCircle(o, rd.width, rd.height, w.x, w.y, st.ui.brushSize, 0); });
+  }
+
+  function onPointerMove(e: React.PointerEvent) {
+    const w = toWorld(e);
+    mouseWorld.current = w;
+    const st = useStore.getState();
+    const d = drag.current;
+    if (d) {
+      if (d.kind === 'pan') {
+        view.current = { ...view.current, ox: d.ox + e.clientX - d.sx, oy: d.oy + e.clientY - d.sy };
+      } else if (d.kind === 'compare') {
+        st.setUi({ comparePos: Math.max(0, Math.min(1, w.x / scene.width)) });
+      } else if (d.kind === 'fadeFrom' || d.kind === 'fadeTo') {
+        const s = selected();
+        if (s?.type === 'paint' && s.coverage?.type === 'linear') {
+          const key = d.kind === 'fadeFrom' ? 'from' : 'to';
+          st.updateStep(s.id, (x) => (x.type === 'paint' && x.coverage?.type === 'linear' ? { ...x, coverage: { ...x.coverage, [key]: w } } : x), 'fade');
+        }
+      } else if (d.kind === 'polyPt') {
+        const s = selected();
+        if (s?.type === 'mask' && s.shape.kind === 'polygon') {
+          st.updateStep(s.id, (x) => (x.type === 'mask' && x.shape.kind === 'polygon' ? { ...x, shape: { ...x.shape, points: x.shape.points.map((p, i) => (i === d.data ? w : p)) } } : x), 'polypt');
+        }
+      } else if (d.kind === 'brush') {
+        const s = selected();
+        if (s?.type === 'mask' && s.shape.kind === 'brush') {
+          const strokes = s.shape.strokes;
+          const last = strokes[strokes.length - 1];
+          const lp = last?.points[last.points.length - 1];
+          if (last && lp && Math.hypot(lp.x - w.x, lp.y - w.y) > last.radius * 0.35) {
+            st.updateStep(s.id, (x) => (x.type === 'mask' && x.shape.kind === 'brush'
+              ? { ...x, shape: { ...x.shape, strokes: [...x.shape.strokes.slice(0, -1), { ...last, points: [...last.points, w] }] } } : x), d.data);
+          }
+        }
+      } else if (d.kind === 'decal') {
+        moveDecal(w);
+      } else if (d.kind === 'regionBrush') {
+        brushTrail.current.push(w);
+        regionPaint(w);
+      }
+      draw();
+      return;
+    }
+    // 호버 파트
+    const b = scene.bundle;
+    let hp: string | null = null;
+    if (b) {
+      const x = Math.floor(w.x), y = Math.floor(w.y);
+      if (x >= 0 && y >= 0 && x < b.cf.width && y < b.cf.height) {
+        const k = b.cf.grid[y * b.cf.width + x];
+        if (k >= 0) hp = b.cf.partIds[b.cf.part[k]];
+      }
+    }
+    if (hp !== st.ui.hoverPart) st.setUi({ hoverPart: hp });
+    const tool = st.ui.tool;
+    setCursor(spaceDown.current ? 'grab' : tool === 'pan' ? (hp ? 'pointer' : 'grab') : tool === 'eyedropper' ? 'copy' : 'crosshair');
+    if (tool !== 'pan') draw();
+  }
+
+  function onPointerUp() {
+    const d = drag.current;
+    drag.current = null;
+    if (d?.kind === 'regionBrush') {
+      brushTrail.current = [];
+      const rd = regionState.data;
+      const st = useStore.getState();
+      if (rd) rd.masks.forEach((m) => invalidateAxis(m));
+      st.bumpRegions();
+    }
+  }
+
+  function onWheel(e: React.WheelEvent) {
+    const r = canvasRef.current!.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    const v = view.current;
+    const z = Math.max(0.05, Math.min(20, v.zoom * Math.exp(-e.deltaY * 0.0015)));
+    view.current = { zoom: z, ox: mx - ((mx - v.ox) / v.zoom) * z, oy: my - ((my - v.oy) / v.zoom) * z };
+    draw();
+  }
+
+  function onDoubleClick() {
+    const st = useStore.getState();
+    if (st.ui.tool === 'polygon') st.setUi({ tool: 'pan', status: '다각형 완료' });
+  }
+
+  const hoverLabel = ui.hoverPart ? partName(ui.hoverPart) : '';
+  void toScreen;
+  return (
+    <div className="canvas-wrap" ref={wrapRef}>
+      <canvas
+        ref={canvasRef}
+        style={{ cursor }}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerLeave={() => { mouseWorld.current = null; if (useStore.getState().ui.hoverPart) useStore.getState().setUi({ hoverPart: null }); }}
+        onWheel={onWheel}
+        onDoubleClick={onDoubleClick}
+        onContextMenu={(e) => e.preventDefault()}
+      />
+      <div className="canvas-hud">
+        {hoverLabel && <span className="chip">{hoverLabel}</span>}
+        {ui.tool !== 'pan' && <span className="chip tool">{TOOL_HINT[ui.tool]}</span>}
+        <button className="mini" onClick={() => { fit(); draw(); }} title="화면 맞춤">⤢ 맞춤</button>
+      </div>
+    </div>
+  );
+}
+
+const TOOL_HINT: Record<string, string> = {
+  pan: '',
+  polygon: '다각형: 클릭으로 점 추가 · 더블클릭으로 완료',
+  brush: '브러시 마스크: 드래그해서 칠하기',
+  eyedropper: '스포이드: 색을 집을 곳 클릭',
+  fade: '페이드: 시작점(도료 없음)에서 끝점(완전 도장)으로 드래그',
+  decal: '데칼: 드래그해서 튜브 위 위치 이동',
+  region: '영역 채우기: 클릭 = 추가 · Alt+클릭 = 빼기',
+  regionLine: '튜브 라인: 튜브 중심선의 양 끝을 차례로 클릭 (폭 자동 추정)',
+  regionBrush: '파트 브러시: 드래그해서 영역 추가 (다른 파트 영역도 덮어씀)',
+  regionErase: '파트 지우개: 드래그해서 영역 제거',
+  scale: '스케일: 길이를 아는 두 점을 클릭',
+};

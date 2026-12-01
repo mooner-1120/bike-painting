@@ -1,0 +1,178 @@
+import { useRef, useState } from 'react';
+import { defaultDoc, useStore } from '../state/projectStore';
+import { PRESETS } from '../sources/parametric/presets';
+import { PARAM_H, PARAM_W } from '../sources/parametric/buildParts';
+import { buildScheme } from '../data/schemePresets';
+import { importFile, svgPartMasks } from '../sources/region/importImage';
+import { regionState, setRegionImage } from '../state/regions';
+import { deserialize, downloadBlob, saveToFile, type ProjectFile } from '../io/projectFile';
+import { scene } from '../app/scene';
+import { compose, imageDataCanvas } from '../io/compose';
+import { openWorkSheet } from '../io/workSheet';
+import { uid } from '../state/uid';
+
+export function TopBar() {
+  const name = useStore((s) => s.doc.name);
+  const canUndo = useStore((s) => s.past.length > 0);
+  const canRedo = useStore((s) => s.future.length > 0);
+  const st = useStore.getState;
+  const [dialog, setDialog] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const loadRef = useRef<HTMLInputElement>(null);
+
+  async function load(f: File) {
+    try {
+      const json = JSON.parse(await f.text()) as ProjectFile;
+      const doc = await deserialize(json, st().ui.gapClose);
+      if (doc.source.kind === 'parametric') regionState.data = null;
+      st().loadDoc(doc);
+      st().bumpRegions();
+      st().setUi({ status: '프로젝트를 불러왔습니다' });
+    } catch (e: any) {
+      alert('불러오기 실패: ' + (e?.message ?? e));
+    }
+  }
+
+  return (
+    <header className="topbar">
+      <div className="brand">🚲 도색 시뮬레이터</div>
+      <input className="proj-name" value={name} onChange={(e) => st().setDoc((d) => ({ ...d, name: e.target.value }), 'name')} />
+      <button onClick={() => setDialog(true)}>새로 만들기</button>
+      <button onClick={() => saveToFile(st().doc)} title="프로젝트 JSON 파일로 저장 (자동 저장은 브라우저에 계속됨)">저장</button>
+      <button onClick={() => loadRef.current?.click()}>불러오기</button>
+      <input ref={loadRef} type="file" accept=".json,application/json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) load(f); e.target.value = ''; }} />
+      <div className="add-wrap">
+        <button onClick={() => setExportOpen(!exportOpen)}>내보내기 ▾</button>
+        {exportOpen && <ExportMenu onClose={() => setExportOpen(false)} />}
+      </div>
+      <button
+        onClick={() => {
+          const b = scene.bundle;
+          if (!b) return;
+          const src = st().doc.source;
+          openWorkSheet(st().doc, b.cf, scene.after.toDataURL('image/jpeg', 0.85), src.kind === 'parametric' || !!src.scaleSet);
+        }}
+      >작업지시서</button>
+      <span className="spacer" />
+      <button disabled={!canUndo} onClick={() => st().undo()} title="실행 취소 (Ctrl+Z)">↶</button>
+      <button disabled={!canRedo} onClick={() => st().redo()} title="다시 실행 (Ctrl+Shift+Z)">↷</button>
+      {dialog && <NewProjectDialog onClose={() => setDialog(false)} />}
+    </header>
+  );
+}
+
+function ExportMenu({ onClose }: { onClose: () => void }) {
+  const [transparent, setTransparent] = useState(false);
+  const [mult, setMult] = useState(1);
+  const st = useStore.getState;
+  const go = () => {
+    const b = scene.bundle;
+    if (!b) return;
+    const W = scene.width, H = scene.height;
+    const c = document.createElement('canvas');
+    c.width = W * mult; c.height = H * mult;
+    const ctx = c.getContext('2d')!;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.scale(mult, mult);
+    const s = st();
+    const out = b.sim.render(s.doc.steps, s.ui.upTo ?? s.doc.steps.length, { showTape: s.ui.showTape, edgeShadow: s.ui.edgeShadow, hiddenParts: s.ui.hiddenParts });
+    const frame = imageDataCanvas(new ImageData(out.rgba.slice(), W, H));
+    const rd = regionState.data;
+    compose(ctx, {
+      width: W, height: H,
+      background: transparent ? 'transparent' : s.ui.background,
+      wheels: b.wheels, showWheels: s.ui.showWheels && s.doc.source.kind === 'parametric',
+      photo: !transparent && s.doc.source.kind === 'photo' && rd ? imageDataCanvas(rd.image) : null,
+      frame,
+      lineArt: s.doc.source.kind === 'drawing' && rd?.lineArt && s.ui.showLineArt ? imageDataCanvas(rd.lineArt) : null,
+    });
+    c.toBlob((blob) => blob && downloadBlob(blob, (s.doc.name || 'bike') + `_${mult}x.png`), 'image/png');
+    onClose();
+  };
+  return (
+    <div className="menu wide">
+      <div className="label">PNG 내보내기</div>
+      <label className="chk"><input type="checkbox" checked={transparent} onChange={(e) => setTransparent(e.target.checked)} />투명 배경 (프레임·휠만)</label>
+      <div className="btn-row">
+        {[1, 2, 4].map((m) => <button key={m} className={mult === m ? 'primary' : ''} onClick={() => setMult(m)}>{m}x</button>)}
+      </div>
+      <div className="hint">기본 해상도 {scene.width}×{scene.height}px. 2x/4x는 확대 출력입니다.</div>
+      <button className="primary" onClick={go}>PNG 저장</button>
+    </div>
+  );
+}
+
+function NewProjectDialog({ onClose }: { onClose: () => void }) {
+  const st = useStore.getState;
+  const [busy, setBusy] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [mode, setMode] = useState<'drawing' | 'photo'>('drawing');
+
+  const newParam = (presetId: string) => {
+    const pr = PRESETS.find((p) => p.id === presetId)!;
+    regionState.data = null;
+    const d = defaultDoc();
+    st().loadDoc({
+      name: pr.name + ' 프로젝트',
+      source: { kind: 'parametric', presetId, params: { ...pr.params } },
+      steps: buildScheme('demo', { width: PARAM_W, height: PARAM_H, partIds: ['top_tube', 'down_tube', 'seat_tube', 'head_tube', 'seat_stays', 'chain_stays', 'bb_shell', 'fork_blades', 'fork_crown', 'dropouts', ...(pr.params.lugs ? ['lugs'] : [])] }) ?? d.steps,
+    });
+    st().setUi({ tool: 'pan', hiddenParts: [] });
+    onClose();
+  };
+
+  const onFile = async (f: File) => {
+    setBusy('불러오는 중…');
+    try {
+      const imp = await importFile(f, mode);
+      const data = setRegionImage(mode, imp.image, imp.dataUrl, st().ui.gapClose);
+      let auto = 0;
+      if (imp.svgText) {
+        const masks = await svgPartMasks(imp.svgText, imp.image.width, imp.image.height);
+        masks.forEach((m, id) => data.masks.set(id, m));
+        auto = masks.size;
+      }
+      // 기본 스케일: 이미지 가로 ≈ 자전거 전장 1750mm 가정
+      const scale = 1750 / imp.image.width;
+      st().loadDoc({
+        name: f.name.replace(/\.[^.]+$/, ''),
+        source: { kind: mode, width: imp.image.width, height: imp.image.height, scale },
+        steps: [{ id: uid(), type: 'paint', label: '베이스', targetParts: 'all', paint: { color: '#f2f2ee', finish: 'solid' } }],
+      });
+      st().setUi({ tool: 'region', activePart: 'top_tube', hiddenParts: [], showLineArt: true, status: auto ? `SVG에서 파트 ${auto}개 자동 매핑됨` : '파트를 선택하고 이미지를 클릭해 영역을 지정하세요' });
+      st().bumpRegions();
+      onClose();
+    } catch (e: any) {
+      setBusy('');
+      alert('파일을 열 수 없습니다: ' + (e?.message ?? e));
+    }
+  };
+
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <h2>새로 만들기</h2>
+        <div className="modes">
+          <section>
+            <h3>A. 파라메트릭 평면도</h3>
+            <p>지오메트리 수치로 프레임을 생성합니다. 파트 분리가 완벽합니다.</p>
+            {PRESETS.map((p) => <button key={p.id} onClick={() => newParam(p.id)}>{p.name}</button>)}
+          </section>
+          <section>
+            <h3>B. 투상도 (측면 도면)</h3>
+            <p>SVG / PNG / JPG / PDF 측면 도면. 닫힌 영역을 클릭해 파트로 지정합니다. SVG의 id·class가 파트 이름(top_tube 등)이면 자동 매핑.</p>
+            <button onClick={() => { setMode('drawing'); fileRef.current!.accept = '.svg,.png,.jpg,.jpeg,.pdf,image/*,application/pdf'; fileRef.current!.click(); }}>도면 파일 선택…</button>
+          </section>
+          <section>
+            <h3>C. 실제 사진</h3>
+            <p>측면 사진 JPG/PNG. 마술봉(색 유사 영역)과 브러시로 파트를 지정하면 원본 빛·반사를 유지한 채 칠합니다.</p>
+            <button onClick={() => { setMode('photo'); fileRef.current!.accept = 'image/*'; fileRef.current!.click(); }}>사진 파일 선택…</button>
+          </section>
+        </div>
+        <input ref={fileRef} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ''; }} />
+        {busy && <div className="hint">{busy}</div>}
+        <div className="btn-row right"><button onClick={onClose}>닫기</button></div>
+      </div>
+    </div>
+  );
+}
