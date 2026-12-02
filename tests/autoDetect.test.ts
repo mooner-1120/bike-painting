@@ -107,3 +107,13 @@ describe('관절점 보정 (snapSkeleton)', () => {
     expect(kept.skeleton.radii['down_tube']).toEqual(r.skeleton.radii['down_tube']);
   }, 30000);
 });
+
+import { synthPhoto as synthClutter } from './clutter';
+describe('체인링으로 BB 잡기', () => {
+  it('체인링·크랭크가 BB를 가려도 BB를 정확히 찾는다', () => {
+    const s = synthClutter({ preset: 'track', clutter: true, bg: 'foliage', color: '#1c2a5a' });
+    const r = detectFrame(s.input);
+    if (!r.ok) throw new Error('detect failed');
+    expect(dist(r.skeleton.joints.bb, s.truth.bb)).toBeLessThan(s.wheelbase * 0.01);
+  }, 30000);
+});

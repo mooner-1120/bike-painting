@@ -37,7 +37,8 @@ export interface Skeleton {
   radii: Record<string, [number, number]>;
   /** 색 경계 보정으로 옮긴 튜브 중심선 이동량 px (없으면 0) */
   offsets?: Record<string, Vec2>;
-  wheels: { c: Vec2; r: number }[];
+  /** r = 세로 반지름(실제 바퀴 크기), rx = 가로 반지름(비스듬히 찍힌 정도) */
+  wheels: { c: Vec2; r: number; rx?: number }[];
   facing: 'right' | 'left';
 }
 
@@ -116,7 +117,7 @@ function blur3(src: Float32Array, w: number, h: number): Float32Array {
 
 // ───────────── 바퀴 (원형 허프) ─────────────
 
-interface Circle { c: Vec2; r: number; score: number }
+interface Circle { c: Vec2; r: number; rx?: number; score: number }
 
 export function findWheels(wk: Work): { rear: Circle; front: Circle } | null {
   const { w, h, gx, gy, mag, norm } = wk;
@@ -175,27 +176,115 @@ export function findWheels(wk: Work): { rear: Circle; front: Circle } | null {
   }
   if (!best) return null;
   const [l, rgt] = best[0].c.x < best[1].c.x ? best : [best[1], best[0]];
-  // 중심을 고정하고 가장 바깥쪽 강한 원(타이어 외곽)을 반지름으로
-  const outer = (c: Circle): Circle => {
-    let bestR = c.r, prof: number[] = [];
-    const rs: number[] = [];
-    for (let r = Math.round(c.r * 0.6); r <= Math.round(c.r * 1.35); r++) {
-      let hit = 0;
-      for (let k = 0; k < 120; k++) {
-        const a = (k / 120) * Math.PI * 2;
-        const x = Math.round(c.c.x + Math.cos(a) * r), y = Math.round(c.c.y + Math.sin(a) * r);
-        if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
-        const i = y * w + x;
-        const radial = Math.abs(gx[i] * Math.cos(a) + gy[i] * Math.sin(a));
-        if (radial > norm * 0.3) hit++;
+  return { rear: refineWheel(wk, l), front: refineWheel(wk, rgt) };
+}
+
+/**
+ * 바퀴 보정: 중심·세로 반지름·가로/세로 비율(약간 비스듬히 찍으면 세로로 긴 타원)을 함께 찾는다.
+ * 각 후보 타원에서 "둘레 각도 중 경계가 있는 비율(지지도)"을 반지름별로 재고,
+ * 거의 한 바퀴 내내 경계가 있는(최고 지지도의 80% 이상) 고리 중 가장 바깥 = 타이어 외곽.
+ * 벽돌 줄눈·돌·길 가장자리처럼 일부 각도에만 걸치는 바깥 무늬는 지지도가 낮아 걸러진다.
+ */
+function refineWheel(wk: Work, c0: Circle): Circle {
+  const { w, h, gx, gy, norm } = wk;
+  const A = 120;
+  const thr = norm * 0.3;
+  const cosA = new Float32Array(A), sinA = new Float32Array(A);
+  for (let k = 0; k < A; k++) { cosA[k] = Math.cos((k / A) * Math.PI * 2); sinA[k] = Math.sin((k / A) * Math.PI * 2); }
+  const R0 = c0.r;
+  let best = { score: -1, c: c0.c, r: R0, rx: R0 };
+  const rMin = Math.round(R0 * 0.6), rMax = Math.round(R0 * 1.35);
+  for (const asp of [1, 0.94, 0.88, 0.82]) {
+    for (let oy = -2; oy <= 2; oy++) for (let ox = -2; ox <= 2; ox++) {
+      const cx = c0.c.x + ox * R0 * 0.02, cy = c0.c.y + oy * R0 * 0.02;
+      const prof: number[] = [];
+      for (let r = rMin; r <= rMax; r++) {
+        let hit = 0, tot = 0;
+        for (let k = 0; k < A; k++) {
+          const x = Math.round(cx + cosA[k] * r * asp), y = Math.round(cy + sinA[k] * r);
+          if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
+          tot++;
+          // 타원 법선 방향 경계 강도
+          const nx = cosA[k] / asp, ny = sinA[k], nl = Math.hypot(nx, ny);
+          const i = y * w + x;
+          if (Math.abs(gx[i] * nx + gy[i] * ny) / nl > thr) hit++;
+        }
+        prof.push(tot > A * 0.5 ? hit / tot : 0);
       }
-      prof.push(hit); rs.push(r);
+      const mx = Math.max(...prof);
+      // 가장 바깥의 '거의 한 바퀴' 고리 (지역 최대)
+      let ri = -1;
+      for (let i = prof.length - 2; i >= 1; i--) {
+        if (prof[i] >= mx * 0.8 && prof[i] >= prof[i - 1] && prof[i] >= prof[i + 1]) { ri = i; break; }
+      }
+      if (ri < 0) continue;
+      // 약간 원형 선호 (비슷하면 원)
+      const score = mx + (asp === 1 ? 0.01 : 0) + prof[ri] * 0.2;
+      if (score > best.score) best = { score, c: { x: cx, y: cy }, r: rMin + ri, rx: (rMin + ri) * asp };
     }
-    const mx = Math.max(...prof);
-    for (let i = prof.length - 1; i >= 0; i--) if (prof[i] >= mx * 0.55) { bestR = rs[i]; break; }
-    return { ...c, r: bestR };
-  };
-  return { rear: outer(l), front: outer(rgt) };
+  }
+  return { c: best.c, r: best.r, rx: best.rx, score: c0.score };
+}
+
+/**
+ * 체인링 찾기: 예상 BB 근처에서 작은 원(바퀴 반지름의 0.2~0.45배)을 찾는다. 체인링 중심 = BB(크랭크 축).
+ * BB 주변은 크랭크·체인링에 가려 튜브 경계만으로는 위치가 흔들리기 때문.
+ * 원이 뚜렷하지 않으면(비구동계 쪽 사진 등) null.
+ */
+// 실제 사진 31장의 체인링 지지도 0.78~0.99, 체인링 없는 그림의 가짜 원 0.64
+const CHAINRING_SUPPORT = 0.75;
+
+export function findChainring(wk: Work, approx: Vec2, R: number, debug?: (support: number, r: number) => void): Vec2 | null {
+  const { w, h, gx, gy, mag, norm } = wk;
+  const win = R * 0.6;
+  const x0 = Math.max(2, Math.floor(approx.x - win * 1.6)), x1 = Math.min(w - 3, Math.ceil(approx.x + win * 1.6));
+  const y0 = Math.max(2, Math.floor(approx.y - win * 1.6)), y1 = Math.min(h - 3, Math.ceil(approx.y + win * 1.6));
+  const edges: number[] = [];
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (mag[y * w + x] > norm * 0.35) edges.push(y * w + x);
+  if (edges.length < 30) return null;
+  const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+  const acc = new Uint16Array(bw * bh);
+  let best = { s: 0, x: 0, y: 0, r: 0 };
+  for (let r = Math.round(R * 0.2); r <= Math.round(R * 0.45); r += 1) {
+    acc.fill(0);
+    for (const i of edges) {
+      const m = mag[i], ux = gx[i] / m, uy = gy[i] / m;
+      const x = i % w, y = (i / w) | 0;
+      for (const sg of [1, -1]) {
+        const cx = Math.round(x + ux * r * sg) - x0, cy = Math.round(y + uy * r * sg) - y0;
+        if (cx < 0 || cy < 0 || cx >= bw || cy >= bh) continue;
+        acc[cy * bw + cx]++;
+      }
+    }
+    for (let y = 1; y < bh - 1; y++) for (let x = 1; x < bw - 1; x++) {
+      const gxw = x + x0, gyw = y + y0;
+      if (Math.hypot(gxw - approx.x, gyw - approx.y) > win) continue;
+      const i = y * bw + x;
+      const v = acc[i - bw - 1] + acc[i - bw] + acc[i - bw + 1] + acc[i - 1] + acc[i] + acc[i + 1] + acc[i + bw - 1] + acc[i + bw] + acc[i + bw + 1];
+      const sc = v / (2 * Math.PI * r);
+      if (sc > best.s) best = { s: sc, x: gxw, y: gyw, r };
+    }
+  }
+  if (!best.r) return null;
+  // 확인: 그 원 둘레의 대부분에 경계가 있어야 함
+  let hit = 0, tot = 0;
+  for (let k = 0; k < 90; k++) {
+    const a = (k / 90) * Math.PI * 2;
+    const x = Math.round(best.x + Math.cos(a) * best.r), y = Math.round(best.y + Math.sin(a) * best.r);
+    if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
+    tot++;
+    let ok = false;
+    for (let dr = -1; dr <= 1 && !ok; dr++) {
+      const xx = Math.round(best.x + Math.cos(a) * (best.r + dr)), yy = Math.round(best.y + Math.sin(a) * (best.r + dr));
+      const i = yy * w + xx;
+      if (Math.abs(gx[i] * Math.cos(a) + gy[i] * Math.sin(a)) > norm * 0.3) ok = true;
+    }
+    if (ok) hit++;
+  }
+  debug?.(tot ? hit / tot : 0, best.r);
+  // 반지름이 탐색 하한에 걸리면 체인링이 아니라 작은 곡선을 잡은 것
+  if (best.r <= Math.round(R * 0.2) + 1) return null;
+  return tot && hit / tot > CHAINRING_SUPPORT ? { x: best.x, y: best.y } : null;
 }
 
 // ───────────── 튜브 맞추기 ─────────────
@@ -358,21 +447,53 @@ function labAt(wk: Work, x: number, y: number): [number, number, number] | null 
   return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * q, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * q, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * q];
 }
 
-/** 메인 튜브 중심선을 따라 프레임 색 추정 (밝은 반사광·깊은 그림자 제외한 중앙값) */
-function frameColor(wk: Work, lines: TubeDef[]): [number, number, number] | null {
+/**
+ * 프레임 색 추정: 메인 튜브(시트·다운·탑) 중심선 주변(단면 ±0.5r)을 샘플링해
+ * 색상(hue) 히스토그램(채도 가중)의 최빈 묶음 = 프레임 색. 데칼·배경·반사광은 소수라 밀려난다.
+ * 유채색 묶음이 충분하지 않으면 무채색 프레임으로 보고 null.
+ */
+function frameColor(wk: Work, lines: TubeDef[], pxPerMm: number): [number, number, number] | null {
   const samples: [number, number, number][] = [];
   for (const t of lines) {
     if (!['seat_tube', 'down_tube', 'top_tube'].includes(t.id)) continue;
-    for (let i = 0; i < 24; i++) {
-      const u = 0.2 + (0.6 * i) / 23;
-      const c = labAt(wk, t.P.x + (t.Q.x - t.P.x) * u, t.P.y + (t.Q.y - t.P.y) * u);
-      if (c) samples.push(c);
+    const dx = t.Q.x - t.P.x, dy = t.Q.y - t.P.y, len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len, ny = dx / len;
+    const r = (t.d[0] / 2) * pxPerMm;
+    for (let i = 0; i < 30; i++) {
+      const u = 0.15 + (0.7 * i) / 29;
+      for (const o of [-0.5, -0.25, 0, 0.25, 0.5]) {
+        const c = labAt(wk, t.P.x + dx * u + nx * r * o, t.P.y + dy * u + ny * r * o);
+        if (c) samples.push(c);
+      }
     }
   }
-  if (samples.length < 10) return null;
-  samples.sort((p, q) => p[0] - q[0]);
-  const core = samples.slice(Math.floor(samples.length * 0.1), Math.ceil(samples.length * 0.7));
-  const med = (k: number) => { const v = core.map((c) => c[k]).sort((p, q) => p - q); return v[Math.floor(v.length / 2)]; };
+  if (samples.length < 30) return null;
+  const B = 24;
+  const hist = new Float32Array(B);
+  const binOf = (c: number[]) => Math.floor(((Math.atan2(c[2], c[1]) + Math.PI) / (2 * Math.PI)) * B) % B;
+  let chromatic = 0;
+  for (const c of samples) {
+    const C = Math.hypot(c[1], c[2]);
+    if (C < 0.03 || c[0] < 0.08 || c[0] > 0.97) continue;
+    chromatic++;
+    hist[binOf(c)] += C;
+  }
+  // 흰·은색 프레임에 비친 하늘빛 정도로는 유채색 프레임으로 보지 않음
+  if (chromatic < samples.length * 0.45) return null;
+  // 이웃 칸 합으로 최빈 묶음
+  let bestB = 0, bestV = -1;
+  for (let k = 0; k < B; k++) {
+    const v = hist[k] + 0.5 * (hist[(k + 1) % B] + hist[(k + B - 1) % B]);
+    if (v > bestV) { bestV = v; bestB = k; }
+  }
+  const pick = samples.filter((c) => {
+    const C = Math.hypot(c[1], c[2]);
+    if (C < 0.03) return false;
+    const d = Math.abs(binOf(c) - bestB);
+    return Math.min(d, B - d) <= 1;
+  });
+  if (pick.length < 15) return null;
+  const med = (k: number) => { const v = pick.map((c) => c[k]).sort((p, q) => p - q); return v[Math.floor(v.length / 2)]; };
   return [med(0), med(1), med(2)];
 }
 
@@ -386,15 +507,27 @@ function refineByColor(wk: Work, P: Vec2, Q: Vec2, rLo: number, rHi: number, fc:
   if (len < 8) return null;
   const nx = -dy / len, ny = dx / len;
   const tol2 = 0.075 * 0.075;
-  const isFrame = (c: [number, number, number] | null) => !!c && (c[0] - fc[0]) ** 2 * 0.15 + (c[1] - fc[1]) ** 2 + (c[2] - fc[2]) ** 2 < tol2;
+  // 메탈릭·유광 튜브는 빛 받는 면(밝은 파랑)과 그늘 면(어두운 남색)의 밝기·채도 차이가 크다.
+  // 그래서 밝기는 넓게 허용하고 '색상(hue)'이 같은지로 판정 (초록 잎·회색 길은 색상이 달라 걸러짐)
+  const fHue = Math.atan2(fc[2], fc[1]), fC = Math.hypot(fc[1], fc[2]);
+  const isFrame = (c: [number, number, number] | null) => {
+    if (!c) return false;
+    if ((c[0] - fc[0]) ** 2 * 0.15 + (c[1] - fc[1]) ** 2 + (c[2] - fc[2]) ** 2 < tol2) return true;
+    const C = Math.hypot(c[1], c[2]);
+    // 푸른빛 아스팔트·그늘 같은 약한 채도는 제외
+    if (C < Math.max(0.035, fC * 0.45) || c[0] < 0.08 || c[0] > 0.97) return false;
+    let dh = Math.abs(Math.atan2(c[2], c[1]) - fHue);
+    if (dh > Math.PI) dh = 2 * Math.PI - dh;
+    return dh < 0.45;
+  };
   const dMax = rHi * 1.35;
   const scan = (cx: number, cy: number, sg: number): number | null => {
     let last = 0;
     for (let d = 0; d <= dMax; d += 0.5) {
       if (isFrame(labAt(wk, cx + nx * d * sg, cy + ny * d * sg))) { last = d; continue; }
-      // 반사광·데칼 같은 짧은 끊김은 건너뜀 (튜브 반지름의 40% 이내에 프레임 색이 다시 나오면 계속)
+      // 반사광·데칼 글자 같은 끊김은 건너뜀 (튜브 최대 반지름 안에 프레임 색이 다시 나오면 계속)
       let resumed = false;
-      for (let k = 0.5; k <= Math.max(3, rLo * 0.8) && d + k <= dMax; k += 0.5) {
+      for (let k = 0.5; k <= Math.max(3, rHi * 0.6) && d + k <= dMax; k += 0.5) {
         if (isFrame(labAt(wk, cx + nx * (d + k) * sg, cy + ny * (d + k) * sg))) { d += k; last = d; resumed = true; break; }
       }
       if (!resumed) return last + 0.5;
@@ -423,10 +556,13 @@ function refineByColor(wk: Work, P: Vec2, Q: Vec2, rLo: number, rHi: number, fc:
   if (rm < rLo * 0.6 || rm > rHi * 1.25) return null;
   // 테이퍼: 앞/뒤 절반의 중앙값을 t=0,1 로 외삽 (과한 테이퍼는 억제)
   let r0 = rm, r1 = rm;
-  if (first.length >= 4 && second.length >= 4) {
+  if (first.length >= 6 && second.length >= 6) {
     const ra = rad(first), rb = rad(second);
-    const slope = (rb - ra) / 0.5;
-    r0 = Math.max(rm * 0.6, rm - slope * 0.5); r1 = Math.min(rm * 1.6, rm + slope * 0.5);
+    // 앞뒤 차이가 너무 크면 데칼·부품 때문에 잘못 잰 것 → 일정한 굵기
+    if (Math.abs(rb - ra) / rm < 0.35) {
+      const slope = (rb - ra) / 0.5;
+      r0 = rm - slope * 0.5; r1 = rm + slope * 0.5;
+    }
   }
   return { off, r0, r1, nx, ny };
 }
@@ -440,8 +576,8 @@ function buildResult(wk: Work, j: DetectedJoints, pxPerMm: number, fixedRadii?: 
   const tubes: { id: string; segs: TubeSegment[] }[] = [];
   const lines = tubeLines(j);
   // 색 보정은 유채색 프레임에서만: 검정·흰색·회색은 반사광 때문에 밝기가 크게 변해 배경과 구분이 안 됨
-  const fc0 = fixedRadii ? null : frameColor(wk, lines);
-  const fc = fc0 && Math.hypot(fc0[1], fc0[2]) > 0.035 ? fc0 : null;
+  const fc0 = fixedRadii ? null : frameColor(wk, lines, pxPerMm);
+  const fc = fc0 && Math.hypot(fc0[1], fc0[2]) > 0.045 ? fc0 : null;
   for (const t of lines) {
     const base = t.id.split('#')[0];
     let r: [number, number];
@@ -506,22 +642,27 @@ export function detectFrame(inp: DetectInput, onProgress?: (msg: string) => void
   const R = (wheels.rear.r + wheels.front.r) / 2;
   const pxPerMm = R / (inp.wheelDiameterMm / 2);
   onProgress?.('프레임 형태 맞추는 중…');
-  let best: { joints: DetectedJoints; score: number; facing: 'right' | 'left'; preset: number } | null = null;
+  let best: { joints: DetectedJoints; score: number; facing: 'right' | 'left'; preset: number; ring: boolean } | null = null;
   for (const facing of ['right', 'left'] as const) {
     const rear = facing === 'right' ? wheels.rear.c : wheels.front.c;
     const front = facing === 'right' ? wheels.front.c : wheels.rear.c;
+    // 체인링(= BB) 찾기: 프리셋들의 BB 예상 위치 평균 근처에서
+    const bbGuess = PRESETS.map((_, p) => templateJoints(rear, front, p, facing, 0.07).bb)
+      .reduce((a, b) => ({ x: a.x + b.x / PRESETS.length, y: a.y + b.y / PRESETS.length }), { x: 0, y: 0 });
+    const ring = findChainring(wk, bbGuess, R);
     for (let p = 0; p < PRESETS.length; p++) {
       // 일반 시트스테이 / 드롭 시트스테이 두 가지 출발점
       for (const ss of [0.07, 0.28]) {
         const j0 = templateJoints(rear, front, p, facing, ss);
-        const r = descend(wk, j0, pxPerMm, R, { steps: [0.12, 0.06, 0.03, 0.015], prior: 0.6 });
-        if (!best || r.score > best.score) best = { ...r, facing, preset: p };
+        if (ring) j0.bb = ring;
+        const r = descend(wk, j0, pxPerMm, R, { steps: [0.12, 0.06, 0.03, 0.015], prior: 0.6, fixed: ring ? ['bb'] : undefined });
+        if (!best || r.score > best.score) best = { ...r, facing, preset: p, ring: !!ring };
       }
     }
   }
   if (!best) return { ok: false, reason: '프레임을 찾지 못했습니다.' };
   // 마무리 미세 조정 (바퀴 축은 원 검출 결과가 더 정확하므로 고정)
-  const fin = descend(wk, best.joints, pxPerMm, R, { steps: [0.008], prior: 0.6 });
+  const fin = descend(wk, best.joints, pxPerMm, R, { steps: [0.008], prior: 0.6, fixed: best.ring ? ['bb'] : undefined });
   const res = buildResult(wk, fin.joints, pxPerMm);
   const inv = 1 / wk.f;
   const sumW = tubeLines(fin.joints).reduce((a, t) => a + t.w, 0);
@@ -529,7 +670,7 @@ export function detectFrame(inp: DetectInput, onProgress?: (msg: string) => void
     ok: true,
     skeleton: {
       joints: res.joints, radii: res.radii, offsets: res.offsets, facing: best.facing,
-      wheels: [wheels.rear, wheels.front].map((c) => ({ c: { x: c.c.x * inv, y: c.c.y * inv }, r: c.r * inv })),
+      wheels: [wheels.rear, wheels.front].map((c) => ({ c: { x: c.c.x * inv, y: c.c.y * inv }, r: c.r * inv, rx: (c.rx ?? c.r) * inv })),
     },
     tubes: res.tubes,
     scale: inp.wheelDiameterMm / (2 * R * inv),
