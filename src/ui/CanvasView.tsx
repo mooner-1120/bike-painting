@@ -5,7 +5,7 @@ import { setAssetReadyHandler } from '../app/assets';
 import { scene } from '../app/scene';
 import { getSourceLayers } from '../app/sourceLayers';
 import { applySkeleton } from '../app/autoDetectRunner';
-import { skeletonTubes, type PKey, type Skeleton } from '../sources/region/autoDetect';
+import { BEND_TUBES, baseLine, bendMid, skeletonTubes, type BendTube, type PKey, type Skeleton } from '../sources/region/autoDetect';
 import { compose, imageDataCanvas } from '../io/compose';
 import { axisPoint, projectToAxis } from '../engine/compile';
 import { RegionEdit, regionState } from '../state/regions';
@@ -250,6 +250,7 @@ export function CanvasView() {
       ctx.textBaseline = 'bottom';
       for (const h of jointHandles(sk)) {
         const big = h.key in JOINT_LABEL;
+        if (h.key.startsWith('bend:')) { handle(h.p, '#ffffff', 5); continue; }
         handle(h.p, big ? '#ff8c28' : '#3dd6ff', big ? 8 : 6);
         ctx.fillStyle = '#fff';
         ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineWidth = 3 / v.zoom;
@@ -332,7 +333,7 @@ export function CanvasView() {
     if (st.ui.tool === 'joints') {
       const sk = regionState.data?.skeleton;
       if (sk && !st.ui.autoBusy) {
-        const hit = jointHandles(sk).find((h) => hitHandle(w, h.p, 12));
+        const hit = jointHandles(sk).reverse().find((h) => hitHandle(w, h.p, 12));
         if (hit) { jointDrag.current = { key: hit.key, sk: structuredClone(sk) }; drag.current = { kind: 'joint', sx: 0, sy: 0, ox: 0, oy: 0 }; return; }
       }
       drag.current = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: v.ox, oy: v.oy };
@@ -577,7 +578,8 @@ export function CanvasView() {
     if (d?.kind === 'joint' && jointDrag.current) {
       const { key, sk } = jointDrag.current;
       jointDrag.current = null;
-      const junction = key === 'ssJoin' || key === 'ttJoin';
+      // 접합 위치·휨은 사람이 정한 값 그대로 (자동 맞춤이 되돌리지 않도록 snap 끔)
+      const junction = !(key in JOINT_LABEL);
       const st = useStore.getState();
       applySkeleton(sk, { snap: st.ui.jointSnap && !junction, pinned: junction ? [] : [key as PKey] });
       return;
@@ -635,20 +637,25 @@ const TOOL_HINT: Record<string, string> = {
   fade: '페이드: 시작점(도료 없음)에서 끝점(완전 도장)으로 드래그',
   decal: '데칼: 드래그해서 튜브 위 위치 이동',
   region: '영역 채우기: 클릭 = 추가 · Alt+클릭 = 빼기',
-  joints: '관절점 보정: 주황 점(BB·시트튜브 끝·헤드 위/아래·축)과 파란 점(스테이·탑튜브 접합)을 끌어 맞추세요',
+  joints: '관절점 보정: 주황 점(BB·시트튜브 끝·헤드 위/아래·축)·파란 점(접합 위치)을 끌어 맞추고, 튜브 가운데 흰 점을 옆으로 끌면 튜브가 휩니다',
   regionLine: '튜브 라인: 튜브 중심선의 양 끝을 차례로 클릭 (폭 자동 추정)',
   regionBrush: '파트 브러시: 드래그해서 영역 추가 (다른 파트 영역도 덮어씀)',
   regionErase: '파트 지우개: 드래그해서 영역 제거',
   scale: '스케일: 길이를 아는 두 점을 클릭',
 };
 
-type JointHandle = PKey | 'ssJoin' | 'ttJoin';
+type JointHandle = PKey | 'ssJoin' | 'ttJoin' | `bend:${BendTube}`;
 const JOINT_LABEL: Record<PKey, string> = { rearAxle: '뒤 축', frontAxle: '앞 축', bb: 'BB', seatTop: '시트튜브 끝', headTop: '헤드 위', headBottom: '헤드 아래' };
 
 function jointHandles(sk: Skeleton): { key: JointHandle; p: Vec2; label: string }[] {
   const j = sk.joints;
   const on = (t: number) => ({ x: j.seatTop.x + (j.bb.x - j.seatTop.x) * t, y: j.seatTop.y + (j.bb.y - j.seatTop.y) * t });
   return [
+    // 휨 핸들은 먼저(아래에) — 관절점과 겹치면 관절점이 우선 잡히도록
+    ...BEND_TUBES.map((id) => {
+      const { P, Q } = baseLine(j, id);
+      return { key: `bend:${id}` as JointHandle, p: bendMid(P, Q, j.bends?.[id] ?? 0), label: '' };
+    }),
     ...(Object.keys(JOINT_LABEL) as PKey[]).map((k) => ({ key: k as JointHandle, p: j[k], label: JOINT_LABEL[k] })),
     { key: 'ssJoin', p: on(j.ssJoin), label: '스테이 접합' },
     { key: 'ttJoin', p: on(j.ttJoin), label: '탑튜브 접합' },
@@ -657,13 +664,23 @@ function jointHandles(sk: Skeleton): { key: JointHandle; p: Vec2; label: string 
 
 function moveJoint(sk: Skeleton, key: JointHandle, w: Vec2) {
   const j = sk.joints;
+  if (key.startsWith('bend:')) {
+    // 휨: 튜브 양 끝 직선에서 끈 점까지의 수직 거리 / 길이
+    const id = key.slice(5) as BendTube;
+    const { P, Q } = baseLine(j, id);
+    const dx = Q.x - P.x, dy = Q.y - P.y, len = Math.hypot(dx, dy) || 1;
+    const b = ((w.x - (P.x + Q.x) / 2) * (-dy / len) + (w.y - (P.y + Q.y) / 2) * (dx / len)) / len;
+    j.bends = { ...j.bends, [id]: Math.abs(b) < 0.006 ? 0 : Math.max(-0.2, Math.min(0.2, b)) };
+    return;
+  }
   if (key === 'ssJoin' || key === 'ttJoin') {
     const dx = j.bb.x - j.seatTop.x, dy = j.bb.y - j.seatTop.y;
     const t = ((w.x - j.seatTop.x) * dx + (w.y - j.seatTop.y) * dy) / (dx * dx + dy * dy || 1);
     j[key] = Math.max(0, Math.min(0.7, t));
     return;
   }
-  j[key] = { x: w.x, y: w.y };
-  if (key === 'rearAxle' && sk.wheels[0]) sk.wheels[sk.facing === 'right' ? 0 : 1].c = { ...w };
-  if (key === 'frontAxle' && sk.wheels[1]) sk.wheels[sk.facing === 'right' ? 1 : 0].c = { ...w };
+  const pk = key as PKey;
+  j[pk] = { x: w.x, y: w.y };
+  if (pk === 'rearAxle' && sk.wheels[0]) sk.wheels[sk.facing === 'right' ? 0 : 1].c = { ...w };
+  if (pk === 'frontAxle' && sk.wheels[1]) sk.wheels[sk.facing === 'right' ? 1 : 0].c = { ...w };
 }
