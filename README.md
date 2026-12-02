@@ -4,7 +4,12 @@
 (베이스 → 마스킹 → 도장 → 마스킹 제거 → 데칼 → 클리어) 작업했을 때의 완성 모습을 미리 보는 웹 앱입니다.
 서버 없이 브라우저에서만 동작하는 정적 SPA입니다. 계획서: [`docs/bike-paint-simulator-plan.md`](docs/bike-paint-simulator-plan.md)
 
-## 실행
+## 웹에서 바로 사용
+
+https://mooner-1120.github.io/bike-painting/ — `main`에 push하면 GitHub Actions가 테스트·빌드 후 GitHub Pages로 자동 배포합니다
+(최초 1회: 저장소 Settings → Pages → Source를 **GitHub Actions**로 설정).
+
+## 로컬 실행
 
 ```bash
 npm install
