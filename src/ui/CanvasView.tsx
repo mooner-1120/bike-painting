@@ -3,6 +3,9 @@ import { useStore } from '../state/projectStore';
 import { getFrame, invalidateAssets } from '../app/renderer';
 import { setAssetReadyHandler } from '../app/assets';
 import { scene } from '../app/scene';
+import { getSourceLayers } from '../app/sourceLayers';
+import { applySkeleton } from '../app/autoDetectRunner';
+import { skeletonTubes, type PKey, type Skeleton } from '../sources/region/autoDetect';
 import { compose, imageDataCanvas } from '../io/compose';
 import { axisPoint, projectToAxis } from '../engine/compile';
 import { RegionEdit, regionState } from '../state/regions';
@@ -34,7 +37,6 @@ function partTint(key: string, partIndex: number, color: [number, number, number
 }
 
 let photoCanvas: { v: number; c: HTMLCanvasElement } | null = null;
-let lineCanvas: { v: number; c: HTMLCanvasElement } | null = null;
 
 export function CanvasView() {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -47,6 +49,7 @@ export function CanvasView() {
   const lineClicks = useRef<Vec2[]>([]);
   const brushTrail = useRef<Vec2[]>([]);
   const brushEdit = useRef<RegionEdit | null>(null);
+  const jointDrag = useRef<{ key: JointHandle; sk: Skeleton } | null>(null);
   const [assetTick, setAssetTick] = useState(0);
   const [cursor, setCursor] = useState('default');
 
@@ -72,16 +75,9 @@ export function CanvasView() {
       const steps = st.doc.steps;
       const upTo = st.ui.upTo ?? steps.length;
       const opts = { showTape: st.ui.showTape, edgeShadow: st.ui.edgeShadow, hiddenParts: st.ui.hiddenParts };
-      const rd = regionState.data;
-      let photo: HTMLCanvasElement | null = null, lineArt: HTMLCanvasElement | null = null;
-      if (st.doc.source.kind === 'photo' && rd) {
-        if (!photoCanvas || photoCanvas.v !== st.ui.regionVersion) photoCanvas = { v: st.ui.regionVersion, c: imageDataCanvas(rd.image, photoCanvas?.c) };
-        photo = photoCanvas.c;
-      }
-      if (st.doc.source.kind === 'drawing' && rd?.lineArt && st.ui.showLineArt) {
-        if (!lineCanvas || lineCanvas.v !== st.ui.regionVersion) lineCanvas = { v: st.ui.regionVersion, c: imageDataCanvas(rd.lineArt, lineCanvas?.c) };
-        lineArt = lineCanvas.c;
-      }
+      const layers = getSourceLayers(st.doc.source.kind, st.ui);
+      const photo = layers.photo, lineArt = layers.lineArt;
+      if (layers.note && st.ui.status !== layers.note) st.setUi({ status: layers.note });
       const base = { width: W, height: H, background: st.ui.background, wheels: b.wheels, showWheels: st.ui.showWheels && st.doc.source.kind === 'parametric', photo, lineArt };
       const out = b.sim.render(steps, upTo, opts);
       imageDataCanvas(new ImageData(out.rgba, W, H), scene.frameLayer);
@@ -97,7 +93,7 @@ export function CanvasView() {
     });
     return () => cancelAnimationFrame(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.source, doc.steps, ui.upTo, ui.showTape, ui.edgeShadow, ui.hiddenParts, ui.background, ui.showWheels, ui.showLineArt, ui.compare, ui.regionVersion, assetTick]);
+  }, [doc.source, doc.steps, ui.upTo, ui.showTape, ui.edgeShadow, ui.hiddenParts, ui.background, ui.showWheels, ui.showLineArt, ui.sourceBg, ui.compare, ui.regionVersion, assetTick]);
 
   useEffect(() => { draw(); });
 
@@ -230,6 +226,43 @@ export function CanvasView() {
       ctx.fillStyle = color; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 / v.zoom;
       ctx.beginPath(); ctx.arc(p.x, p.y, r / v.zoom, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     };
+    // 관절점 보정 도구: 골격(튜브 윤곽 + 바퀴) + 드래그 핸들
+    const sk = jointDrag.current?.sk ?? regionState.data?.skeleton;
+    if (st.ui.tool === 'joints' && sk) {
+      ctx.save();
+      ctx.lineWidth = 1.6 / v.zoom;
+      ctx.strokeStyle = 'rgba(61, 214, 255, 0.95)';
+      for (const t of skeletonTubes(sk)) {
+        for (const g of t.segs) {
+          const dx = g.p1.x - g.p0.x, dy = g.p1.y - g.p0.y, l = Math.hypot(dx, dy) || 1;
+          const nx = -dy / l, ny = dx / l;
+          ctx.beginPath();
+          ctx.moveTo(g.p0.x + nx * g.radius0, g.p0.y + ny * g.radius0); ctx.lineTo(g.p1.x + nx * g.radius1, g.p1.y + ny * g.radius1);
+          ctx.moveTo(g.p0.x - nx * g.radius0, g.p0.y - ny * g.radius0); ctx.lineTo(g.p1.x - nx * g.radius1, g.p1.y - ny * g.radius1);
+          ctx.stroke();
+        }
+      }
+      ctx.setLineDash([8 / v.zoom, 6 / v.zoom]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+      for (const w of sk.wheels) { ctx.beginPath(); ctx.arc(w.c.x, w.c.y, w.r, 0, Math.PI * 2); ctx.stroke(); }
+      ctx.setLineDash([]);
+      ctx.font = `bold ${12 / v.zoom}px sans-serif`;
+      ctx.textBaseline = 'bottom';
+      for (const h of jointHandles(sk)) {
+        const big = h.key in JOINT_LABEL;
+        handle(h.p, big ? '#ff8c28' : '#3dd6ff', big ? 8 : 6);
+        ctx.fillStyle = '#fff';
+        ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineWidth = 3 / v.zoom;
+        const lbl = h.label;
+        // 접합 점 라벨은 반대쪽(왼쪽 아래)에 둬서 시트튜브 끝 라벨과 겹치지 않게
+        const left = !big;
+        ctx.textAlign = left ? 'right' : 'left';
+        const lx = h.p.x + (left ? -11 : 11) / v.zoom, ly = h.p.y + (h.key === 'ssJoin' ? 18 : -6) / v.zoom;
+        ctx.strokeText(lbl, lx, ly);
+        ctx.fillText(lbl, lx, ly);
+      }
+      ctx.restore();
+    }
     if (s?.type === 'mask' && s.shape.kind === 'polygon') {
       const pts = s.shape.points;
       if (pts.length) {
@@ -294,6 +327,15 @@ export function CanvasView() {
     // 비교 슬라이더
     if (st.ui.compare && Math.abs(w.x - scene.width * st.ui.comparePos) * v.zoom < 14) {
       drag.current = { kind: 'compare', sx: 0, sy: 0, ox: 0, oy: 0 };
+      return;
+    }
+    if (st.ui.tool === 'joints') {
+      const sk = regionState.data?.skeleton;
+      if (sk && !st.ui.autoBusy) {
+        const hit = jointHandles(sk).find((h) => hitHandle(w, h.p, 12));
+        if (hit) { jointDrag.current = { key: hit.key, sk: structuredClone(sk) }; drag.current = { kind: 'joint', sx: 0, sy: 0, ox: 0, oy: 0 }; return; }
+      }
+      drag.current = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: v.ox, oy: v.oy };
       return;
     }
     const s = selected();
@@ -504,6 +546,8 @@ export function CanvasView() {
         }
       } else if (d.kind === 'decal') {
         moveDecal(w);
+      } else if (d.kind === 'joint' && jointDrag.current) {
+        moveJoint(jointDrag.current.sk, jointDrag.current.key, w);
       } else if (d.kind === 'regionBrush') {
         brushTrail.current.push(w);
         regionPaint(w);
@@ -530,6 +574,14 @@ export function CanvasView() {
   function onPointerUp() {
     const d = drag.current;
     drag.current = null;
+    if (d?.kind === 'joint' && jointDrag.current) {
+      const { key, sk } = jointDrag.current;
+      jointDrag.current = null;
+      const junction = key === 'ssJoin' || key === 'ttJoin';
+      const st = useStore.getState();
+      applySkeleton(sk, { snap: st.ui.jointSnap && !junction, pinned: junction ? [] : [key as PKey] });
+      return;
+    }
     if (d?.kind === 'regionBrush') {
       brushTrail.current = [];
       if (brushEdit.current) useStore.getState().commitRegionEdit(brushEdit.current);
@@ -583,8 +635,35 @@ const TOOL_HINT: Record<string, string> = {
   fade: '페이드: 시작점(도료 없음)에서 끝점(완전 도장)으로 드래그',
   decal: '데칼: 드래그해서 튜브 위 위치 이동',
   region: '영역 채우기: 클릭 = 추가 · Alt+클릭 = 빼기',
+  joints: '관절점 보정: 주황 점(BB·시트튜브 끝·헤드 위/아래·축)과 파란 점(스테이·탑튜브 접합)을 끌어 맞추세요',
   regionLine: '튜브 라인: 튜브 중심선의 양 끝을 차례로 클릭 (폭 자동 추정)',
   regionBrush: '파트 브러시: 드래그해서 영역 추가 (다른 파트 영역도 덮어씀)',
   regionErase: '파트 지우개: 드래그해서 영역 제거',
   scale: '스케일: 길이를 아는 두 점을 클릭',
 };
+
+type JointHandle = PKey | 'ssJoin' | 'ttJoin';
+const JOINT_LABEL: Record<PKey, string> = { rearAxle: '뒤 축', frontAxle: '앞 축', bb: 'BB', seatTop: '시트튜브 끝', headTop: '헤드 위', headBottom: '헤드 아래' };
+
+function jointHandles(sk: Skeleton): { key: JointHandle; p: Vec2; label: string }[] {
+  const j = sk.joints;
+  const on = (t: number) => ({ x: j.seatTop.x + (j.bb.x - j.seatTop.x) * t, y: j.seatTop.y + (j.bb.y - j.seatTop.y) * t });
+  return [
+    ...(Object.keys(JOINT_LABEL) as PKey[]).map((k) => ({ key: k as JointHandle, p: j[k], label: JOINT_LABEL[k] })),
+    { key: 'ssJoin', p: on(j.ssJoin), label: '스테이 접합' },
+    { key: 'ttJoin', p: on(j.ttJoin), label: '탑튜브 접합' },
+  ];
+}
+
+function moveJoint(sk: Skeleton, key: JointHandle, w: Vec2) {
+  const j = sk.joints;
+  if (key === 'ssJoin' || key === 'ttJoin') {
+    const dx = j.bb.x - j.seatTop.x, dy = j.bb.y - j.seatTop.y;
+    const t = ((w.x - j.seatTop.x) * dx + (w.y - j.seatTop.y) * dy) / (dx * dx + dy * dy || 1);
+    j[key] = Math.max(0, Math.min(0.7, t));
+    return;
+  }
+  j[key] = { x: w.x, y: w.y };
+  if (key === 'rearAxle' && sk.wheels[0]) sk.wheels[sk.facing === 'right' ? 0 : 1].c = { ...w };
+  if (key === 'frontAxle' && sk.wheels[1]) sk.wheels[sk.facing === 'right' ? 1 : 0].c = { ...w };
+}

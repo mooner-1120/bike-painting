@@ -7,6 +7,7 @@ import { buildScheme } from '../data/schemePresets';
 import { PARAM_H, PARAM_W } from '../sources/parametric/buildParts';
 import { uid } from './uid';
 import { regionState, type RegionEdit } from './regions';
+import type { Skeleton } from '../sources/region/autoDetect';
 
 export type SourceSpec =
   | { kind: 'parametric'; presetId: string; params: GeometryParams }
@@ -14,7 +15,7 @@ export type SourceSpec =
 
 export interface Doc { name: string; source: SourceSpec; steps: Step[] }
 
-export type Tool = 'pan' | 'polygon' | 'brush' | 'eyedropper' | 'fade' | 'decal' | 'region' | 'regionLine' | 'regionBrush' | 'regionErase' | 'scale';
+export type Tool = 'pan' | 'joints' | 'polygon' | 'brush' | 'eyedropper' | 'fade' | 'decal' | 'region' | 'regionLine' | 'regionBrush' | 'regionErase' | 'scale';
 export type Background = 'white' | 'studio' | 'outdoor' | 'dark';
 
 export interface UiState {
@@ -35,7 +36,9 @@ export interface UiState {
   wandTol: number;
   wandRadius: number;
   wheelDiameterMm: number;      // 자동 맞추기: 바퀴 외경(타이어 포함)
-  autoBusy: boolean;           // 마술봉 최대 반경 px
+  autoBusy: boolean;
+  jointSnap: boolean;           // 관절점을 놓으면 경계에 자동 맞춤
+  sourceBg: 'original' | 'noWheels' | 'frameOnly'; // 사진/도면 배경: 원본 / 휠 지우기 / 프레임만           // 마술봉 최대 반경 px
   gapClose: number;             // 도면 틈 메우기 px
   recentColors: string[];
   regionVersion: number;
@@ -47,7 +50,7 @@ export interface UiState {
 /** 되돌리기 기록: 문서 스냅샷 또는 영역 마스크(바뀐 파트의 이전 배열) */
 export type HistEntry =
   | { kind: 'doc'; doc: Doc }
-  | { kind: 'regions'; masks: Map<string, Uint8Array | undefined> };
+  | { kind: 'regions'; masks: Map<string, Uint8Array | undefined>; skeleton?: { value: Skeleton | undefined } };
 
 interface Store {
   doc: Doc;
@@ -100,7 +103,9 @@ function swapRegions(e: Extract<HistEntry, { kind: 'regions' }>): HistEntry {
     cur.set(id, rd.masks.get(id));
     if (arr) rd.masks.set(id, arr); else rd.masks.delete(id);
   });
-  return { kind: 'regions', masks: cur };
+  let sk: { value: Skeleton | undefined } | undefined;
+  if (e.skeleton) { sk = { value: rd.skeleton }; rd.skeleton = e.skeleton.value; }
+  return { kind: 'regions', masks: cur, skeleton: sk };
 }
 
 export const useStore = create<Store>((set, get) => ({
@@ -111,7 +116,7 @@ export const useStore = create<Store>((set, get) => ({
   ui: {
     selectedStepId: null, hoverPart: null, activePart: 'top_tube', tool: 'pan', upTo: null,
     compare: false, comparePos: 0.5, background: 'studio', showWheels: true, showLineArt: true,
-    showTape: true, edgeShadow: true, hiddenParts: [], brushSize: 14, wandTol: 0.08, wandRadius: 320, wheelDiameterMm: 680, autoBusy: false, gapClose: 2,
+    showTape: true, edgeShadow: true, hiddenParts: [], brushSize: 14, wandTol: 0.08, wandRadius: 320, wheelDiameterMm: 680, autoBusy: false, jointSnap: true, sourceBg: 'original', gapClose: 2,
     recentColors: [], regionVersion: 0, status: '', renderMs: 0, renderTick: 0,
   },
 
@@ -185,9 +190,9 @@ export const useStore = create<Store>((set, get) => ({
   pushRecentColor: (c) => set((s) => ({ ui: { ...s.ui, recentColors: [c, ...s.ui.recentColors.filter((x) => x !== c)].slice(0, 12) } })),
   bumpRegions: () => set((s) => ({ ui: { ...s.ui, regionVersion: s.ui.regionVersion + 1 } })),
   commitRegionEdit: (e) => {
-    if (!e.before.size) return;
+    if (!e.changed) return;
     set((s) => ({
-      past: trimHistory([...s.past, { kind: 'regions', masks: e.before }]),
+      past: trimHistory([...s.past, { kind: 'regions', masks: e.before, skeleton: e.skeletonBefore ?? undefined }]),
       future: [],
       coalesce: null,
       ui: { ...s.ui, regionVersion: s.ui.regionVersion + 1 },

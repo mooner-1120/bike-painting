@@ -1,4 +1,5 @@
 // 모드 B/C 이미지 + 파트 영역 마스크 (undo 대상 아님, 큰 바이너리라 별도 보관)
+import type { Skeleton } from '../sources/region/autoDetect';
 import { PART_DEFS, type FrameCanvas, type PartGeometry } from '../types';
 import { fullMaskToAlpha } from '../engine/raster';
 import { binarizeLines, closeGaps, estimateAxis } from '../sources/region/regionFill';
@@ -13,6 +14,8 @@ export interface RegionData {
   barrier: Uint8Array | null;  // 틈 메운 선
   lineArt: ImageData | null;   // 오버레이용
   masks: Map<string, Uint8Array>;
+  /** 자동 맞추기 골격 (관절점 보정용) */
+  skeleton?: Skeleton;
 }
 
 export const regionState: { data: RegionData | null } = { data: null };
@@ -45,7 +48,14 @@ export function rebuildLines(data: RegionData, gapClose: number) {
  */
 export class RegionEdit {
   before = new Map<string, Uint8Array | undefined>();
+  /** 골격이 바뀌었으면 { value: 이전 골격 } */
+  skeletonBefore: { value: Skeleton | undefined } | null = null;
   constructor(public data: RegionData) {}
+  setSkeleton(sk: Skeleton | undefined) {
+    if (!this.skeletonBefore) this.skeletonBefore = { value: this.data.skeleton };
+    this.data.skeleton = sk;
+  }
+  get changed() { return this.before.size > 0 || !!this.skeletonBefore; }
   /** 수정 가능한 배열 (첫 접근 시 복사) */
   writable(id: string): Uint8Array {
     const { masks, width, height } = this.data;
@@ -53,6 +63,9 @@ export class RegionEdit {
       const cur = masks.get(id);
       this.before.set(id, cur);
       masks.set(id, cur ? cur.slice() : new Uint8Array(width * height));
+    } else if (!masks.has(id)) {
+      // 같은 편집 안에서 지웠다가 다시 쓰는 경우
+      masks.set(id, new Uint8Array(width * height));
     }
     return masks.get(id)!;
   }

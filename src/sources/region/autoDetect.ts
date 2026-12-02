@@ -16,17 +16,32 @@ export interface DetectInput {
   wheelDiameterMm: number;
 }
 
-export interface DetectedJoints { rearAxle: Vec2; frontAxle: Vec2; bb: Vec2; seatTop: Vec2; headTop: Vec2; headBottom: Vec2 }
+export interface DetectedJoints {
+  rearAxle: Vec2; frontAxle: Vec2; bb: Vec2; seatTop: Vec2; headTop: Vec2; headBottom: Vec2;
+  /** 시트스테이가 시트튜브에 붙는 위치 (시트튜브 끝→BB 방향 비율, 드롭 시트스테이면 큼) */
+  ssJoin: number;
+  /** 탑튜브가 시트튜브에 붙는 위치 (같은 기준) */
+  ttJoin: number;
+  /** 포크 휨: 블레이드 중간점의 수직 오프셋 (블레이드 길이 대비) */
+  forkBend: number;
+}
+
+/** 자동 맞추기 결과를 사람이 고칠 수 있게 보관하는 골격 (원본 해상도 px) */
+export interface Skeleton {
+  joints: DetectedJoints;
+  /** 튜브별 [시작 반지름, 끝 반지름] px */
+  radii: Record<string, [number, number]>;
+  wheels: { c: Vec2; r: number }[];
+  facing: 'right' | 'left';
+}
 
 export type DetectResult =
   | {
       ok: true;
-      facing: 'right' | 'left';
-      wheels: { c: Vec2; r: number }[];       // 원본 해상도 px
-      joints: DetectedJoints;                  // 원본 해상도 px
-      tubes: { id: string; seg: TubeSegment }[];
+      skeleton: Skeleton;
+      tubes: { id: string; segs: TubeSegment[] }[];
       scale: number;                           // mm / px (바퀴 외경 기준)
-      confidence: number;                      // 0~1 대략적인 신뢰도
+      confidence: number;                      // 0~1 대략적인 경계 일치도
       preset: string;
     }
   | { ok: false; reason: string };
@@ -188,63 +203,118 @@ function sampleGrad(wk: Work, x: number, y: number, nx: number, ny: number): num
   return (g(i) * (1 - tx) + g(i + 1) * tx) * (1 - ty) + (g(i + w) * (1 - tx) + g(i + w + 1) * tx) * ty;
 }
 
-/** 선분 P→Q 를 중심선으로 하는 튜브가 반지름 r 일 때 양쪽 경계 강도 (최대 r 선택) */
-function tubeScore(wk: Work, P: Vec2, Q: Vec2, rLo: number, rHi: number): { s: number; r: number } {
+/** 선분 P→Q 를 중심선으로 하는 튜브의 양쪽 경계 강도. r0(시작)·r1(끝) 테이퍼 탐색 */
+function tubeScore(wk: Work, P: Vec2, Q: Vec2, rLo: number, rHi: number, taper = false): { s: number; r0: number; r1: number } {
   const dx = Q.x - P.x, dy = Q.y - P.y, len = Math.hypot(dx, dy);
-  if (len < 4) return { s: 0, r: rLo };
+  if (len < 4) return { s: 0, r0: rLo, r1: rLo };
   const nx = -dy / len, ny = dx / len;
-  const N = 18;
-  let bestS = 0, bestR = rLo;
-  const steps = 7;
+  const N = 18, steps = 7;
+  // 샘플별·반지름별 경계 강도 표
+  const tab = new Float32Array(N * (steps + 1));
   for (let k = 0; k <= steps; k++) {
     const r = rLo + ((rHi - rLo) * k) / steps;
-    let sum = 0;
     for (let i = 0; i < N; i++) {
       const t = 0.12 + (0.76 * i) / (N - 1);
       const cx = P.x + dx * t, cy = P.y + dy * t;
       const a = sampleGrad(wk, cx + nx * r, cy + ny * r, nx, ny);
       const b = sampleGrad(wk, cx - nx * r, cy - ny * r, nx, ny);
-      sum += Math.min(a, b);
+      tab[i * (steps + 1) + k] = Math.min(a, b);
     }
-    const s = sum / N / wk.norm;
-    if (s > bestS) { bestS = s; bestR = r; }
   }
-  return { s: bestS, r: bestR };
+  let bestS = 0, b0 = 0, b1 = 0;
+  for (let k0 = 0; k0 <= steps; k0++) {
+    for (let k1 = taper ? 0 : k0; k1 <= (taper ? steps : k0); k1++) {
+      let sum = 0;
+      for (let i = 0; i < N; i++) {
+        // 테이퍼: 샘플 위치에 따라 반지름 인덱스 보간 (가까운 칸 사용)
+        const kk = Math.round(k0 + ((k1 - k0) * i) / (N - 1));
+        sum += tab[i * (steps + 1) + kk];
+      }
+      if (sum > bestS) { bestS = sum; b0 = k0; b1 = k1; }
+    }
+  }
+  const rOf = (k: number) => rLo + ((rHi - rLo) * k) / steps;
+  return { s: bestS / N / wk.norm, r0: rOf(b0), r1: rOf(b1) };
 }
 
-type JKey = 'bb' | 'seatTop' | 'headTop' | 'headBottom';
 const lerp = (a: Vec2, b: Vec2, t: number): Vec2 => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
 
-/** 관절점 → 튜브 중심선 정의 (작업 좌표) */
-function tubeLines(j: DetectedJoints) {
+interface TubeDef { id: string; P: Vec2; Q: Vec2; d: [number, number]; w: number }
+
+/** 관절점 → 튜브 중심선 (좌표계 무관). 포크는 휨을 반영해 두 구간 */
+export function tubeLines(j: DetectedJoints): TubeDef[] {
+  const forkTop = lerp(j.headBottom, j.headTop, -0.12);
+  const fdx = j.frontAxle.x - forkTop.x, fdy = j.frontAxle.y - forkTop.y, fl = Math.hypot(fdx, fdy) || 1;
+  // 블레이드 중간점: 진행 방향(앞)으로 휨
+  const fwd = j.frontAxle.x >= j.rearAxle.x ? 1 : -1;
+  let nx = -fdy / fl, ny = fdx / fl;
+  if (nx * fwd < 0) { nx = -nx; ny = -ny; }
+  const forkMid = { x: forkTop.x + fdx * 0.55 + nx * j.forkBend * fl, y: forkTop.y + fdy * 0.55 + ny * j.forkBend * fl };
   return [
-    { id: 'chain_stays', P: j.rearAxle, Q: j.bb, d: [12, 30], w: 0.5 },
-    { id: 'seat_stays', P: j.rearAxle, Q: lerp(j.seatTop, j.bb, 0.07), d: [10, 26], w: 0.6 },
-    { id: 'seat_tube', P: j.bb, Q: j.seatTop, d: [24, 42], w: 1 },
-    { id: 'top_tube', P: lerp(j.seatTop, j.bb, 0.04), Q: lerp(j.headTop, j.headBottom, 0.12), d: [22, 60], w: 1 },
-    { id: 'down_tube', P: j.bb, Q: lerp(j.headBottom, j.headTop, 0.15), d: [26, 70], w: 1 },
-    { id: 'head_tube', P: j.headBottom, Q: j.headTop, d: [30, 66], w: 0.7 },
-    { id: 'fork_blades', P: lerp(j.headBottom, j.headTop, -0.12), Q: j.frontAxle, d: [16, 44], w: 0.7 },
+    { id: 'chain_stays', P: j.rearAxle, Q: j.bb, d: [12, 32], w: 0.5 },
+    { id: 'seat_stays', P: j.rearAxle, Q: lerp(j.seatTop, j.bb, j.ssJoin), d: [10, 28], w: 0.6 },
+    { id: 'seat_tube', P: j.bb, Q: j.seatTop, d: [24, 46], w: 1 },
+    { id: 'top_tube', P: lerp(j.seatTop, j.bb, j.ttJoin), Q: lerp(j.headTop, j.headBottom, 0.12), d: [20, 64], w: 1 },
+    { id: 'down_tube', P: j.bb, Q: lerp(j.headBottom, j.headTop, 0.15), d: [26, 76], w: 1 },
+    { id: 'head_tube', P: j.headBottom, Q: j.headTop, d: [30, 70], w: 0.7 },
+    { id: 'fork_blades', P: forkTop, Q: forkMid, d: [16, 48], w: 0.4 },
+    { id: 'fork_blades#2', P: forkMid, Q: j.frontAxle, d: [12, 44], w: 0.4 },
   ];
 }
 
-function totalScore(wk: Work, j: DetectedJoints, j0: DetectedJoints, pxPerMm: number, R: number) {
+type PKey = 'bb' | 'seatTop' | 'headTop' | 'headBottom' | 'rearAxle' | 'frontAxle';
+
+function totalScore(wk: Work, j: DetectedJoints, j0: DetectedJoints, pxPerMm: number, R: number, prior: number) {
   let s = 0;
-  for (const t of tubeLines(j)) {
-    const r = tubeScore(wk, t.P, t.Q, (t.d[0] / 2) * pxPerMm, (t.d[1] / 2) * pxPerMm);
-    s += r.s * t.w;
-  }
-  // 프리셋 형태에서 너무 멀어지지 않도록 약한 사전 확률
+  for (const t of tubeLines(j)) s += tubeScore(wk, t.P, t.Q, (t.d[0] / 2) * pxPerMm, (t.d[1] / 2) * pxPerMm).s * t.w;
+  // 출발 형태에서 너무 멀어지지 않도록 약한 사전 확률
   let pen = 0;
-  for (const k of ['bb', 'seatTop', 'headTop', 'headBottom'] as JKey[]) pen += ((j[k].x - j0[k].x) ** 2 + (j[k].y - j0[k].y) ** 2) / (R * R);
-  // 기하 제약: 헤드튜브는 위가 아래보다 높고, 시트튜브는 BB 위
+  for (const k of ['bb', 'seatTop', 'headTop', 'headBottom', 'rearAxle', 'frontAxle'] as PKey[]) pen += ((j[k].x - j0[k].x) ** 2 + (j[k].y - j0[k].y) ** 2) / (R * R);
+  // 기하 제약: 헤드튜브 위가 아래보다 높고, 시트튜브는 BB 위
   if (j.headTop.y > j.headBottom.y - 3 || j.seatTop.y > j.bb.y - 10) pen += 10;
-  return s - 0.6 * pen;
+  return s - prior * pen;
 }
 
-function fitTemplate(wk: Work, rear: Vec2, front: Vec2, R: number, presetIdx: number, facing: 'right' | 'left', wheelMm: number) {
-  const g = PRESETS[presetIdx].params;
-  const G = computeGeometry(g);
+/** 좌표 하강: 관절점(2D) + 접합 위치·포크 휨(1D) */
+function descend(wk: Work, j0: DetectedJoints, pxPerMm: number, R: number, opts: { steps: number[]; prior: number; fixed?: PKey[]; moveAxles?: boolean }) {
+  const j: DetectedJoints = { ...j0 };
+  let cur = totalScore(wk, j, j0, pxPerMm, R, opts.prior);
+  const keys = (['bb', 'seatTop', 'headTop', 'headBottom', ...(opts.moveAxles ? ['rearAxle', 'frontAxle'] : [])] as PKey[]).filter((k) => !opts.fixed?.includes(k));
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  const scalars: { k: 'ssJoin' | 'ttJoin' | 'forkBend'; lo: number; hi: number; step: number }[] = [
+    { k: 'ssJoin', lo: 0.02, hi: 0.45, step: 0.04 },
+    { k: 'ttJoin', lo: 0, hi: 0.3, step: 0.03 },
+    { k: 'forkBend', lo: 0, hi: 0.08, step: 0.015 },
+  ];
+  for (const stepK of opts.steps) {
+    const step = R * stepK;
+    for (let it = 0; it < 6; it++) {
+      let improved = false;
+      for (const k of keys) {
+        for (const [dx, dy] of dirs) {
+          const cand = { ...j, [k]: { x: j[k].x + dx * step, y: j[k].y + dy * step } };
+          const s = totalScore(wk, cand, j0, pxPerMm, R, opts.prior);
+          if (s > cur + 1e-6) { cur = s; j[k] = cand[k]; improved = true; }
+        }
+      }
+      for (const sc of scalars) {
+        const d = sc.step * Math.max(0.25, stepK / 0.06);
+        for (const sg of [1, -1]) {
+          const v = Math.max(sc.lo, Math.min(sc.hi, j[sc.k] + sg * d));
+          if (v === j[sc.k]) continue;
+          const cand = { ...j, [sc.k]: v };
+          const s = totalScore(wk, cand, j0, pxPerMm, R, opts.prior);
+          if (s > cur + 1e-6) { cur = s; j[sc.k] = v; improved = true; }
+        }
+      }
+      if (!improved) break;
+    }
+  }
+  return { joints: j, score: cur };
+}
+
+function templateJoints(rear: Vec2, front: Vec2, presetIdx: number, facing: 'right' | 'left', ssJoin: number): DetectedJoints {
+  const G = computeGeometry(PRESETS[presetIdx].params);
   // 템플릿 (mm, y 위) → 이미지: 복소 닮음 변환 z' = a z + b, 두 축을 일치시킴
   const toZ = (p: Vec2) => ({ re: facing === 'right' ? p.x : -p.x, im: -p.y });
   const p1 = toZ(G.rearAxle), p2 = toZ(G.frontAxle);
@@ -256,70 +326,126 @@ function fitTemplate(wk: Work, rear: Vec2, front: Vec2, R: number, presetIdx: nu
     const z = toZ(p);
     return { x: a.re * z.re - a.im * z.im + q1.re - (a.re * p1.re - a.im * p1.im), y: a.re * z.im + a.im * z.re + q1.im - (a.re * p1.im + a.im * p1.re) };
   };
-  const j0: DetectedJoints = {
+  return {
     rearAxle: rear, frontAxle: front,
     bb: map(G.bb), seatTop: map(G.seatTop), headTop: map(G.headTop), headBottom: map(G.headBottom),
+    ssJoin, ttJoin: 0.04, forkBend: PRESETS[presetIdx].params.forkStyle === 'curved' ? 0.04 : 0,
   };
-  const pxPerMm = R / (wheelMm / 2);
-  const j: DetectedJoints = { ...j0 };
-  let cur = totalScore(wk, j, j0, pxPerMm, R);
-  const keys: JKey[] = ['bb', 'seatTop', 'headTop', 'headBottom'];
-  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
-  for (const step of [R * 0.12, R * 0.06, R * 0.03, R * 0.015, R * 0.008]) {
-    for (let it = 0; it < 6; it++) {
-      let improved = false;
-      for (const k of keys) {
-        for (const [dx, dy] of dirs) {
-          const cand = { ...j, [k]: { x: j[k].x + dx * step, y: j[k].y + dy * step } };
-          const s = totalScore(wk, cand, j0, pxPerMm, R);
-          if (s > cur + 1e-6) { cur = s; j[k] = cand[k]; improved = true; }
-        }
-      }
-      if (!improved) break;
-    }
-  }
-  return { joints: j, score: cur, pxPerMm };
 }
 
-export function detectFrame(inp: DetectInput, onProgress?: (msg: string) => void): DetectResult {
+/** 관절점 → 최종 튜브 (테이퍼 반지름 추정, 원본 해상도) */
+function buildResult(wk: Work, j: DetectedJoints, pxPerMm: number, fixedRadii?: Record<string, [number, number]>) {
+  const inv = 1 / wk.f;
+  const up = (p: Vec2): Vec2 => ({ x: p.x * inv, y: p.y * inv });
+  const radii: Record<string, [number, number]> = {};
+  const tubes: { id: string; segs: TubeSegment[] }[] = [];
+  for (const t of tubeLines(j)) {
+    const base = t.id.split('#')[0];
+    let r: [number, number];
+    if (fixedRadii?.[t.id]) r = fixedRadii[t.id];
+    else {
+      const sc = tubeScore(wk, t.P, t.Q, (t.d[0] / 2) * pxPerMm, (t.d[1] / 2) * pxPerMm, true);
+      r = [sc.r0 * inv, sc.r1 * inv];
+    }
+    radii[t.id] = r;
+    const seg: TubeSegment = { p0: up(t.P), p1: up(t.Q), radius0: r[0], radius1: r[1] };
+    const ex = tubes.find((x) => x.id === base);
+    if (ex) ex.segs.push(seg); else tubes.push({ id: base, segs: [seg] });
+  }
+  // 포크 두 구간의 이음매 반지름 통일
+  if (radii['fork_blades'] && radii['fork_blades#2']) {
+    const fb = tubes.find((x) => x.id === 'fork_blades')!.segs;
+    const m = (fb[0].radius1 + fb[1].radius0) / 2;
+    fb[0].radius1 = m; fb[1].radius0 = m;
+  }
+  const dt = Math.max(radii['down_tube'][0], radii['seat_tube'][0]);
+  const bbR = fixedRadii?.['bb_shell']?.[0] ?? Math.max(dt * 1.1, 21 * pxPerMm * inv);
+  radii['bb_shell'] = [bbR, bbR];
+  const bb = up(j.bb);
+  tubes.push({ id: 'bb_shell', segs: [{ p0: { x: bb.x - 1, y: bb.y }, p1: { x: bb.x + 1, y: bb.y }, radius0: bbR, radius1: bbR }] });
+  const joints: DetectedJoints = {
+    ...j, rearAxle: up(j.rearAxle), frontAxle: up(j.frontAxle), bb, seatTop: up(j.seatTop), headTop: up(j.headTop), headBottom: up(j.headBottom),
+  };
+  return { joints, radii, tubes };
+}
+
+const scaleJoints = (j: DetectedJoints, f: number): DetectedJoints => {
+  const sc = (p: Vec2) => ({ x: p.x * f, y: p.y * f });
+  return { ...j, rearAxle: sc(j.rearAxle), frontAxle: sc(j.frontAxle), bb: sc(j.bb), seatTop: sc(j.seatTop), headTop: sc(j.headTop), headBottom: sc(j.headBottom) };
+};
+
+export function detectFrame(inp: DetectInput, onProgress?: (msg: string) => void, work?: Work): DetectResult {
   onProgress?.('경계선 계산 중…');
-  const wk = prepare(inp);
+  const wk = work ?? prepare(inp);
   onProgress?.('바퀴 찾는 중…');
   const wheels = findWheels(wk);
   if (!wheels) return { ok: false, reason: '바퀴 두 개를 찾지 못했습니다. 바퀴가 모두 보이는 측면 사진이어야 합니다.' };
   const R = (wheels.rear.r + wheels.front.r) / 2;
+  const pxPerMm = R / (inp.wheelDiameterMm / 2);
   onProgress?.('프레임 형태 맞추는 중…');
-  let best: { joints: DetectedJoints; score: number; pxPerMm: number; facing: 'right' | 'left'; preset: number } | null = null;
+  let best: { joints: DetectedJoints; score: number; facing: 'right' | 'left'; preset: number } | null = null;
   for (const facing of ['right', 'left'] as const) {
     const rear = facing === 'right' ? wheels.rear.c : wheels.front.c;
     const front = facing === 'right' ? wheels.front.c : wheels.rear.c;
     for (let p = 0; p < PRESETS.length; p++) {
-      const r = fitTemplate(wk, rear, front, R, p, facing, inp.wheelDiameterMm);
-      if (!best || r.score > best.score) best = { ...r, facing, preset: p };
+      // 일반 시트스테이 / 드롭 시트스테이 두 가지 출발점
+      for (const ss of [0.07, 0.28]) {
+        const j0 = templateJoints(rear, front, p, facing, ss);
+        const r = descend(wk, j0, pxPerMm, R, { steps: [0.12, 0.06, 0.03, 0.015], prior: 0.6 });
+        if (!best || r.score > best.score) best = { ...r, facing, preset: p };
+      }
     }
   }
   if (!best) return { ok: false, reason: '프레임을 찾지 못했습니다.' };
+  // 마무리 미세 조정 (바퀴 축은 원 검출 결과가 더 정확하므로 고정)
+  const fin = descend(wk, best.joints, pxPerMm, R, { steps: [0.008], prior: 0.6 });
+  const res = buildResult(wk, fin.joints, pxPerMm);
   const inv = 1 / wk.f;
-  const up = (p: Vec2): Vec2 => ({ x: p.x * inv, y: p.y * inv });
-  const tubes: { id: string; seg: TubeSegment }[] = [];
-  for (const t of tubeLines(best.joints)) {
-    const r = tubeScore(wk, t.P, t.Q, (t.d[0] / 2) * best.pxPerMm, (t.d[1] / 2) * best.pxPerMm).r * inv;
-    tubes.push({ id: t.id, seg: { p0: up(t.P), p1: up(t.Q), radius0: r, radius1: r } });
-  }
-  const dt = tubes.find((t) => t.id === 'down_tube')!.seg.radius0;
-  const bbR = Math.max(dt * 1.1, (21 * best.pxPerMm) * inv);
-  const bb = up(best.joints.bb);
-  tubes.push({ id: 'bb_shell', seg: { p0: { x: bb.x - 1, y: bb.y }, p1: { x: bb.x + 1, y: bb.y }, radius0: bbR, radius1: bbR } });
-  const j = best.joints;
+  const sumW = tubeLines(fin.joints).reduce((a, t) => a + t.w, 0);
   return {
     ok: true,
-    facing: best.facing,
-    wheels: [wheels.rear, wheels.front].map((c) => ({ c: up(c.c), r: c.r * inv })),
-    joints: { rearAxle: up(j.rearAxle), frontAxle: up(j.frontAxle), bb, seatTop: up(j.seatTop), headTop: up(j.headTop), headBottom: up(j.headBottom) },
-    tubes,
+    skeleton: {
+      joints: res.joints, radii: res.radii, facing: best.facing,
+      wheels: [wheels.rear, wheels.front].map((c) => ({ c: { x: c.c.x * inv, y: c.c.y * inv }, r: c.r * inv })),
+    },
+    tubes: res.tubes,
     scale: inp.wheelDiameterMm / (2 * R * inv),
-    // 튜브당 평균 경계 일치도 (1 = 모든 튜브 양쪽 경계가 뚜렷)
-    confidence: Math.max(0, Math.min(1, best.score / tubeLines(best.joints).reduce((a, t) => a + t.w, 0))),
+    confidence: Math.max(0, Math.min(1, fin.score / sumW)),
     preset: PRESETS[best.preset].name,
   };
 }
+
+/**
+ * 사람이 옮긴 골격에서 다시 맞추기.
+ * snap=true: 옮긴 점(pinned)은 고정하고 나머지 점·접합 위치·굵기를 근처 경계에 맞춤.
+ * snap=false: 점은 그대로, 튜브 굵기만 경계에서 다시 추정.
+ */
+export function snapSkeleton(wk: Work, sk: Skeleton, wheelDiameterMm: number, opts: { snap: boolean; pinned: PKey[]; keepRadii?: boolean }): { skeleton: Skeleton; tubes: { id: string; segs: TubeSegment[] }[] } {
+  const f = wk.f;
+  const R = (sk.wheels.length ? (sk.wheels[0].r + sk.wheels[sk.wheels.length - 1].r) / 2 : 340) * f;
+  const pxPerMm = R / (wheelDiameterMm / 2);
+  let j = scaleJoints(sk.joints, f);
+  if (opts.snap) {
+    j = descend(wk, j, pxPerMm, R, { steps: [0.02, 0.01, 0.005], prior: 2.5, fixed: opts.pinned }).joints;
+  }
+  const res = buildResult(wk, j, pxPerMm, opts.keepRadii ? sk.radii : undefined);
+  return { skeleton: { ...sk, joints: res.joints, radii: res.radii }, tubes: res.tubes };
+}
+
+/** 골격 → 튜브 (반지름 그대로, 작업 이미지 없이) */
+export function skeletonTubes(sk: Skeleton): { id: string; segs: TubeSegment[] }[] {
+  const tubes: { id: string; segs: TubeSegment[] }[] = [];
+  for (const t of tubeLines(sk.joints)) {
+    const r = sk.radii[t.id] ?? [10, 10];
+    const base = t.id.split('#')[0];
+    const seg: TubeSegment = { p0: t.P, p1: t.Q, radius0: r[0], radius1: r[1] };
+    const ex = tubes.find((x) => x.id === base);
+    if (ex) ex.segs.push(seg); else tubes.push({ id: base, segs: [seg] });
+  }
+  const bbR = sk.radii['bb_shell']?.[0] ?? 20;
+  tubes.push({ id: 'bb_shell', segs: [{ p0: { x: sk.joints.bb.x - 1, y: sk.joints.bb.y }, p1: { x: sk.joints.bb.x + 1, y: sk.joints.bb.y }, radius0: bbR, radius1: bbR }] });
+  return tubes;
+}
+
+export type { Work, PKey };
+export { prepare };

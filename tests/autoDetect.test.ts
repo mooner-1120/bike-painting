@@ -3,7 +3,7 @@ import { buildParametric } from '../src/sources/parametric/buildParts';
 import { PRESETS } from '../src/sources/parametric/presets';
 import { compileFrame } from '../src/engine/compile';
 import { Simulator } from '../src/engine/simulate';
-import { detectFrame } from '../src/sources/region/autoDetect';
+import { detectFrame, prepare, snapSkeleton } from '../src/sources/region/autoDetect';
 import type { Step, Vec2 } from '../src/types';
 
 /** 파라메트릭 렌더 + 바퀴를 그린 합성 '사진' */
@@ -59,14 +59,15 @@ describe('자동 튜브 맞추기', () => {
       const ms = performance.now() - t0;
       expect(r.ok).toBe(true);
       if (!r.ok) return;
+      const J = r.skeleton.joints;
       const errs = {
-        rearAxle: dist(r.joints.rearAxle, truth.rearAxle), frontAxle: dist(r.joints.frontAxle, truth.frontAxle),
-        bb: dist(r.joints.bb, truth.bb), headTop: dist(r.joints.headTop, truth.headTop),
-        headBottom: dist(r.joints.headBottom, truth.headBottom), seatTop: dist(r.joints.seatTop, truth.seatTop),
+        rearAxle: dist(J.rearAxle, truth.rearAxle), frontAxle: dist(J.frontAxle, truth.frontAxle),
+        bb: dist(J.bb, truth.bb), headTop: dist(J.headTop, truth.headTop),
+        headBottom: dist(J.headBottom, truth.headBottom), seatTop: dist(J.seatTop, truth.seatTop),
       };
-      console.log(preset, mirror ? 'mirror' : '', r.facing, r.preset, `${ms.toFixed(0)}ms`, 'conf', r.confidence.toFixed(2),
+      console.log(preset, mirror ? 'mirror' : '', r.skeleton.facing, r.preset, `${ms.toFixed(0)}ms`, 'conf', r.confidence.toFixed(2),
         'scale', r.scale.toFixed(3), 'vs', scale.toFixed(3), Object.fromEntries(Object.entries(errs).map(([k, v]) => [k, Math.round(v)])));
-      expect(r.facing).toBe(mirror ? 'left' : 'right');
+      expect(r.skeleton.facing).toBe(mirror ? 'left' : 'right');
       expect(errs.rearAxle).toBeLessThan(wheelbase * 0.02);
       expect(errs.frontAxle).toBeLessThan(wheelbase * 0.02);
       expect(errs.bb).toBeLessThan(wheelbase * 0.04);
@@ -83,4 +84,26 @@ describe('자동 튜브 맞추기', () => {
     const r = detectFrame({ width: W, height: H, data, wheelDiameterMm: 680 });
     expect(r.ok).toBe(false);
   });
+});
+
+describe('관절점 보정 (snapSkeleton)', () => {
+  it('어긋난 점은 경계로 돌아오고, 고정한 점은 그대로 있다', () => {
+    const { input, truth } = synthPhoto('road');
+    const r = detectFrame(input);
+    if (!r.ok) throw new Error('detect failed');
+    const wk = prepare(input);
+    const moved = structuredClone(r.skeleton);
+    moved.joints.headTop = { x: moved.joints.headTop.x + 50, y: moved.joints.headTop.y - 30 };
+    // 1) 고정 없이 스냅 → 원래 위치 근처로 복귀
+    const back = snapSkeleton(wk, moved, input.wheelDiameterMm, { snap: true, pinned: [] });
+    expect(dist(back.skeleton.joints.headTop, truth.headTop)).toBeLessThan(25);
+    // 2) 사용자가 옮긴 점으로 고정 → 그 점은 유지, 튜브는 거기 연결
+    const pinned = snapSkeleton(wk, moved, input.wheelDiameterMm, { snap: true, pinned: ['headTop'] });
+    expect(dist(pinned.skeleton.joints.headTop, moved.joints.headTop)).toBeLessThan(0.01);
+    const ht = pinned.tubes.find((t) => t.id === 'head_tube')!.segs[0];
+    expect(dist(ht.p1, moved.joints.headTop)).toBeLessThan(0.01);
+    // 3) keepRadii: 굵기 유지
+    const kept = snapSkeleton(wk, r.skeleton, input.wheelDiameterMm, { snap: false, pinned: [], keepRadii: true });
+    expect(kept.skeleton.radii['down_tube']).toEqual(r.skeleton.radii['down_tube']);
+  }, 30000);
 });

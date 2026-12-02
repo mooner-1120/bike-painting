@@ -4,12 +4,13 @@ import type { Doc } from '../state/projectStore';
 import { regionState, setRegionImage } from '../state/regions';
 import { decodeRLE, encodeRLE } from '../sources/region/regionFill';
 import { imageFromDataURL } from '../sources/region/importImage';
+import type { Skeleton } from '../sources/region/autoDetect';
 
 export interface ProjectFile {
   app: 'bike-paint-sim';
   version: 1;
   doc: Doc;
-  region?: { kind: 'drawing' | 'photo'; width: number; height: number; image: string; masks: Record<string, string> };
+  region?: { kind: 'drawing' | 'photo'; width: number; height: number; image: string; masks: Record<string, string>; skeleton?: Skeleton };
 }
 
 export function serialize(doc: Doc): ProjectFile {
@@ -18,7 +19,7 @@ export function serialize(doc: Doc): ProjectFile {
   if (doc.source.kind !== 'parametric' && r) {
     const masks: Record<string, string> = {};
     r.masks.forEach((m, id) => { masks[id] = encodeRLE(m); });
-    f.region = { kind: r.kind, width: r.width, height: r.height, image: r.imageDataUrl, masks };
+    f.region = { kind: r.kind, width: r.width, height: r.height, image: r.imageDataUrl, masks, skeleton: r.skeleton };
   }
   return f;
 }
@@ -29,6 +30,7 @@ export async function deserialize(f: ProjectFile, gapClose: number): Promise<Doc
     const img = await imageFromDataURL(f.region.image, f.region.width, f.region.height);
     const data = setRegionImage(f.region.kind, img, f.region.image, gapClose);
     for (const [id, rle] of Object.entries(f.region.masks)) data.masks.set(id, decodeRLE(rle, f.region.width * f.region.height));
+    data.skeleton = f.region.skeleton;
   }
   return f.doc;
 }

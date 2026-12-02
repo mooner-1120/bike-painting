@@ -24,8 +24,16 @@ export function BottomBar() {
         <label className="chk"><input type="checkbox" checked={ui.compare} onChange={(e) => st().setUi({ compare: e.target.checked })} />Before/After</label>
         <label className="chk"><input type="checkbox" checked={ui.showTape} onChange={(e) => st().setUi({ showTape: e.target.checked })} />테이프 표시</label>
         <label className="chk"><input type="checkbox" checked={ui.edgeShadow} onChange={(e) => st().setUi({ edgeShadow: e.target.checked })} />도막 단차</label>
-        {kind === 'parametric' && <label className="chk"><input type="checkbox" checked={ui.showWheels} onChange={(e) => st().setUi({ showWheels: e.target.checked })} />휠</label>}
-        {kind !== 'photo' && (
+        {kind === 'parametric' ? (
+          <label className="chk"><input type="checkbox" checked={ui.showWheels} onChange={(e) => st().setUi({ showWheels: e.target.checked })} />휠 표시</label>
+        ) : (
+          <select value={ui.sourceBg} title="도장 작업 화면에서 휠 등을 숨깁니다" onChange={(e) => st().setUi({ sourceBg: e.target.value as typeof ui.sourceBg })}>
+            <option value="original">{kind === 'photo' ? '원본 사진' : '도면 선 전체'}</option>
+            <option value="noWheels">휠 지우기</option>
+            <option value="frameOnly">프레임만</option>
+          </select>
+        )}
+        {(kind !== 'photo' || ui.sourceBg === 'frameOnly') && (
           <select value={ui.background} onChange={(e) => st().setUi({ background: e.target.value as Background })}>
             <option value="white">배경: 흰색</option>
             <option value="studio">배경: 스튜디오</option>

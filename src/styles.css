@@ -159,3 +159,6 @@ details[open] { padding-bottom: 8px; }
 }
 
 .auto-box { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: rgba(255, 90, 54, 0.06); }
+.width-row { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
+.width-row span { flex: 1; font-size: 12px; }
+.width-row input { width: 80px; }

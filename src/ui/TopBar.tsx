@@ -11,6 +11,7 @@ import { compose, imageDataCanvas } from '../io/compose';
 import { openWorkSheet } from '../io/workSheet';
 import { uid } from '../state/uid';
 import { runAutoDetect } from '../app/autoDetectRunner';
+import { getSourceLayers } from '../app/sourceLayers';
 
 export function TopBar() {
   const name = useStore((s) => s.doc.name);
@@ -78,14 +79,14 @@ function ExportMenu({ onClose }: { onClose: () => void }) {
     const s = st();
     const out = b.sim.render(s.doc.steps, s.ui.upTo ?? s.doc.steps.length, { showTape: s.ui.showTape, edgeShadow: s.ui.edgeShadow, hiddenParts: s.ui.hiddenParts });
     const frame = imageDataCanvas(new ImageData(out.rgba.slice(), W, H));
-    const rd = regionState.data;
+    const layers = getSourceLayers(s.doc.source.kind, s.ui);
     compose(ctx, {
       width: W, height: H,
       background: transparent ? 'transparent' : s.ui.background,
       wheels: b.wheels, showWheels: s.ui.showWheels && s.doc.source.kind === 'parametric',
-      photo: !transparent && s.doc.source.kind === 'photo' && rd ? imageDataCanvas(rd.image) : null,
+      photo: transparent ? null : layers.photo,
       frame,
-      lineArt: s.doc.source.kind === 'drawing' && rd?.lineArt && s.ui.showLineArt ? imageDataCanvas(rd.lineArt) : null,
+      lineArt: layers.lineArt,
     });
     c.toBlob((blob) => blob && downloadBlob(blob, (s.doc.name || 'bike') + `_${mult}x.png`), 'image/png');
     onClose();

@@ -5,7 +5,7 @@ import { Field, Slider } from './controls';
 import { PART_DEFS, partName } from '../../types';
 import { RegionEdit, rebuildLines, regionState } from '../../state/regions';
 import { scene } from '../../app/scene';
-import { runAutoDetect } from '../../app/autoDetectRunner';
+import { AUTO_PARTS, applySkeleton, runAutoDetect } from '../../app/autoDetectRunner';
 
 export function FramePanel() {
   const source = useStore((s) => s.doc.source);
@@ -84,6 +84,7 @@ function RegionEditor() {
         </button>
         <Slider label="바퀴 외경 (타이어 포함)" value={ui.wheelDiameterMm} min={400} max={800} step={1} unit="mm" onChange={(v) => st().setUi({ wheelDiameterMm: v })} />
         <div className="hint">바퀴 두 개가 모두 보이는 측면 사진에서 바퀴를 찾아 프레임 튜브를 자동으로 맞춥니다. 바퀴 외경으로 mm 스케일도 정합니다 (700C ≈ 680, 29er ≈ 750).</div>
+        {rd?.skeleton && <JointTools />}
       </div>
       <div className="tool-row">
         {tools.map(([t, l]) => (
@@ -157,6 +158,49 @@ function PartsList() {
           </li>
         ))}
       </ul>
+    </>
+  );
+}
+
+/** 자동 맞추기 결과 보정: 관절점 드래그 + 튜브 굵기 */
+function JointTools() {
+  const ui = useStore((s) => s.ui);
+  const source = useStore((s) => s.doc.source);
+  const st = useStore.getState;
+  const sk = regionState.data?.skeleton;
+  if (!sk || source.kind === 'parametric') return null;
+  const mmPerPx = source.scale;
+  const widthMm = (id: string) => {
+    const r = sk.radii[id];
+    return r ? Math.round((r[0] + r[1]) * mmPerPx * 10) / 10 : 0;
+  };
+  const setWidth = (id: string, mm: number) => {
+    if (!(mm > 0)) return;
+    const cur = widthMm(id);
+    if (!cur) return;
+    const k = mm / cur;
+    const next = structuredClone(sk);
+    for (const key of Object.keys(next.radii)) {
+      if (key === id || key.startsWith(id + '#')) next.radii[key] = [next.radii[key][0] * k, next.radii[key][1] * k];
+    }
+    applySkeleton(next, { snap: false, pinned: [], keepRadii: true });
+  };
+  return (
+    <>
+      <button className={ui.tool === 'joints' ? 'primary' : ''} onClick={() => st().setUi({ tool: ui.tool === 'joints' ? 'pan' : 'joints' })}>
+        🦴 {ui.tool === 'joints' ? '관절점 보정 끄기' : '관절점 끌어서 보정'}
+      </button>
+      <label className="chk"><input type="checkbox" checked={ui.jointSnap} onChange={(e) => st().setUi({ jointSnap: e.target.checked })} />점을 놓으면 나머지를 경계에 자동 맞춤</label>
+      <details>
+        <summary>튜브 굵기 (mm)</summary>
+        {AUTO_PARTS.map((id) => (
+          <div key={id} className="width-row">
+            <span>{partName(id)}</span>
+            <input type="number" step={0.5} defaultValue={widthMm(id)} key={id + widthMm(id)} onBlur={(e) => setWidth(id, parseFloat(e.target.value))} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />
+          </div>
+        ))}
+        <div className="hint">위치는 맞는데 폭만 다를 때 사용하세요. 엔터 또는 칸을 벗어나면 반영됩니다.</div>
+      </details>
     </>
   );
 }

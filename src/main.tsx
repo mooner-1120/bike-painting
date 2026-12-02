@@ -11,3 +11,5 @@ import { PRESETS } from './sources/parametric/presets';
 (window as any).__store = useStore;
 (window as any).__scheme = buildScheme;
 (window as any).__presets = PRESETS;
+import { regionState } from './state/regions';
+(window as any).__regions = regionState;
