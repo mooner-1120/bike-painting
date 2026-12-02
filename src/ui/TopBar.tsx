@@ -77,7 +77,7 @@ function ExportMenu({ onClose }: { onClose: () => void }) {
     ctx.imageSmoothingQuality = 'high';
     ctx.scale(mult, mult);
     const s = st();
-    const out = b.sim.render(s.doc.steps, s.ui.upTo ?? s.doc.steps.length, { showTape: s.ui.showTape, edgeShadow: s.ui.edgeShadow, hiddenParts: s.ui.hiddenParts });
+    const out = b.sim.render(s.doc.steps, s.ui.upTo ?? s.doc.steps.length, { showTape: s.ui.showTape, edgeShadow: s.ui.edgeShadow, hiddenParts: s.ui.hiddenParts, photoClean: s.ui.photoClean });
     const frame = imageDataCanvas(new ImageData(out.rgba.slice(), W, H));
     const layers = getSourceLayers(s.doc.source.kind, s.ui);
     compose(ctx, {

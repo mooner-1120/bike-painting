@@ -74,7 +74,7 @@ export function CanvasView() {
       for (const c of [scene.after, scene.before, scene.frameLayer]) if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
       const steps = st.doc.steps;
       const upTo = st.ui.upTo ?? steps.length;
-      const opts = { showTape: st.ui.showTape, edgeShadow: st.ui.edgeShadow, hiddenParts: st.ui.hiddenParts };
+      const opts = { showTape: st.ui.showTape, edgeShadow: st.ui.edgeShadow, hiddenParts: st.ui.hiddenParts, photoClean: st.ui.photoClean };
       const layers = getSourceLayers(st.doc.source.kind, st.ui);
       const photo = layers.photo, lineArt = layers.lineArt;
       if (layers.note && st.ui.status !== layers.note) st.setUi({ status: layers.note });
@@ -93,7 +93,7 @@ export function CanvasView() {
     });
     return () => cancelAnimationFrame(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [doc.source, doc.steps, ui.upTo, ui.showTape, ui.edgeShadow, ui.hiddenParts, ui.background, ui.showWheels, ui.showLineArt, ui.sourceBg, ui.compare, ui.regionVersion, assetTick]);
+  }, [doc.source, doc.steps, ui.upTo, ui.showTape, ui.edgeShadow, ui.hiddenParts, ui.background, ui.showWheels, ui.showLineArt, ui.sourceBg, ui.photoClean, ui.compare, ui.regionVersion, assetTick]);
 
   useEffect(() => { draw(); });
 

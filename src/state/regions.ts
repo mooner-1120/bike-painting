@@ -1,5 +1,5 @@
 // 모드 B/C 이미지 + 파트 영역 마스크 (undo 대상 아님, 큰 바이너리라 별도 보관)
-import type { Skeleton } from '../sources/region/autoDetect';
+import { skeletonTubes, type Skeleton } from '../sources/region/autoDetect';
 import { PART_DEFS, type FrameCanvas, type PartGeometry } from '../types';
 import { fullMaskToAlpha } from '../engine/raster';
 import { binarizeLines, closeGaps, estimateAxis } from '../sources/region/regionFill';
@@ -88,7 +88,9 @@ export function buildRegionFrame(data: RegionData, scale: number): FrameCanvas {
   const ids = Array.from(data.masks.keys()).sort((a, b) => order.indexOf(a) - order.indexOf(b));
   for (const id of ids) {
     const m = data.masks.get(id)!;
-    let axis = axisCache.get(m);
+    // 자동 맞추기 골격이 있으면 그 튜브 중심선을 축으로 (PCA 추정보다 정확: 커브 포크·중심 보정 반영)
+    const skAxis = data.skeleton ? skeletonTubes(data.skeleton).find((t) => t.id === id)?.segs : undefined;
+    let axis = skAxis ?? axisCache.get(m);
     if (!axis) { axis = estimateAxis(m, W, H); axisCache.set(m, axis); }
     const mask = fullMaskToAlpha(m, W, H);
     if (!mask.w) continue;

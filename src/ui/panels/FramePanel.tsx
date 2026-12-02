@@ -125,6 +125,9 @@ function RegionEditor() {
           <button className={ui.tool === 'scale' ? 'primary' : ''} onClick={() => st().setUi({ tool: 'scale' })}>📏 두 점 지정</button>
         </div>
       </Field>
+      {isPhoto && (
+        <Slider label="원래 데칼·로고 지우기" value={ui.photoClean} min={0} max={1} step={0.05} onChange={(v) => st().setUi({ photoClean: v })} />
+      )}
       {isPhoto && <div className="hint">사진 모드는 원본 밝기로 음영을 만듭니다. 크롬·거울 마감은 원본 반사 기준이라 부정확할 수 있습니다.</div>}
     </>
   );

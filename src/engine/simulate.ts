@@ -25,6 +25,8 @@ export interface RenderOptions {
   showTape: boolean;
   edgeShadow: boolean;
   hiddenParts?: string[];
+  /** 사진 모드: 원래 데칼·로고 지우기 강도 0~1 */
+  photoClean?: number;
 }
 
 export interface RenderOutput {
@@ -221,6 +223,7 @@ export class Simulator {
     });
     const hidden = opts.hiddenParts?.length ? new Set(opts.hiddenParts.map((id) => cf.partIds.indexOf(id))) : null;
     const tape = opts.showTape && st.masks.length ? maskUnion(st, N) : null;
+    const photoClean = Math.max(0, Math.min(1, opts.photoClean ?? 0));
     const tapePaper = st.masks.length > 0 && st.masks[st.masks.length - 1].edge === 'paper';
     const col = [0, 0, 0];
     const lin = new Float32Array(N * 3);
@@ -245,7 +248,7 @@ export class Simulator {
       }
       if (cf.partShading[pi] === 'photo' && cf.photo) {
         if (!L) { col[0] = r; col[1] = gg; col[2] = b; }
-        else shadePhoto(cf.photo.L[k], cf.photo.stats[pi], r, gg, b, L.finish, clr ?? defaultSheen(L.finish), flake, flakeOn, L.pearl, col);
+        else shadePhoto(photoClean > 0 ? cf.photo.L[k] + (cf.photo.Lclean[k] - cf.photo.L[k]) * photoClean : cf.photo.L[k], cf.photo.stats[pi], r, gg, b, L.finish, clr ?? defaultSheen(L.finish), flake, flakeOn, L.pearl, col);
       } else {
         inp.u = cf.u[k]; inp.q = cf.q[k]; inp.r = r; inp.g = gg; inp.b = b;
         inp.finish = L ? L.finish : 'bare'; inp.sheen = clr; inp.flake = flake; inp.flakeOn = flakeOn; inp.pearl = L ? L.pearl : null;

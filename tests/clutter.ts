@@ -7,7 +7,7 @@ import { computeGeometry } from '../src/sources/parametric/geometry';
 import { hash2, valueNoise } from '../src/engine/noise';
 import type { Step, Vec2 } from '../src/types';
 
-export interface SynthOpts { preset: string; mirror?: boolean; clutter?: boolean; color?: string; bg?: 'plain' | 'texture'; seed?: number }
+export interface SynthOpts { preset: string; mirror?: boolean; clutter?: boolean; color?: string; bg?: 'plain' | 'texture' | 'foliage'; seed?: number }
 
 export function synthPhoto(o: SynthOpts) {
   const params = PRESETS.find((p) => p.id === o.preset)!.params;
@@ -31,7 +31,12 @@ export function synthPhoto(o: SynthOpts) {
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const i = (y * W + x) * 4;
     let c: number[];
-    if (o.bg === 'texture') {
+    if (o.bg === 'foliage') {
+      // 어두운 나무숲 + 햇빛 받은 잎 반점 (프레임과 대비가 낮은 배경)
+      const n = valueNoise(x / 40, y / 40, seed) * 0.6 + valueNoise(x / 9, y / 9, seed + 5) * 0.4;
+      const sun = valueNoise(x / 14, y / 14, seed + 9) > 0.78 ? 60 : 0;
+      c = y < H * 0.62 ? [20 + 40 * n + sun * 0.6, 45 + 70 * n + sun, 20 + 30 * n + sun * 0.3] : [70 + 30 * n, 72 + 30 * n, 74 + 30 * n];
+    } else if (o.bg === 'texture') {
       const n = valueNoise(x / 90, y / 90, seed) * 0.6 + valueNoise(x / 25, y / 25, seed + 3) * 0.4;
       c = y < H * 0.68 ? [150 + 70 * n, 160 + 60 * n, 170 + 50 * n] : [95 + 60 * n, 90 + 50 * n, 80 + 40 * n];
     } else c = [214 - y * 0.03, 220 - y * 0.03, 228 - y * 0.02];
@@ -116,5 +121,7 @@ export function synthPhoto(o: SynthOpts) {
     }
     for (const kk of Object.keys(truth) as (keyof typeof truth)[]) truth[kk] = { x: W - 1 - truth[kk].x, y: truth[kk].y };
   }
-  return { input: { width: W, height: H, data, wheelDiameterMm: params.wheelDiameter }, truth, wheelbase: Math.abs(wheels[1].c.x - wheels[0].c.x), scale: frame.scale };
+  const axes = Object.fromEntries(frame.parts.map((p) => [p.id, p.axis]));
+  if (o.mirror) for (const id of Object.keys(axes)) axes[id] = axes[id].map((sg: any) => ({ ...sg, p0: { x: W - 1 - sg.p0.x, y: sg.p0.y }, p1: { x: W - 1 - sg.p1.x, y: sg.p1.y } }));
+  return { axes, input: { width: W, height: H, data, wheelDiameterMm: params.wheelDiameter }, truth, wheelbase: Math.abs(wheels[1].c.x - wheels[0].c.x), scale: frame.scale };
 }

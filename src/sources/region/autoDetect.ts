@@ -22,8 +22,12 @@ export interface DetectedJoints {
   ssJoin: number;
   /** 탑튜브가 시트튜브에 붙는 위치 (같은 기준) */
   ttJoin: number;
-  /** 포크 휨: 블레이드 중간점의 수직 오프셋 (블레이드 길이 대비) */
+  /** 포크 휨: 블레이드 중간점의 수직 오프셋 (블레이드 길이 대비, 음수 = 크라운-축 직선보다 뒤쪽 = 일반 커브 포크) */
   forkBend: number;
+  /** 탑튜브가 헤드튜브에 붙는 위치 (헤드 위→아래 비율) */
+  ttHead: number;
+  /** 다운튜브가 헤드튜브에 붙는 위치 (헤드 아래→위 비율) */
+  dtHead: number;
 }
 
 /** 자동 맞추기 결과를 사람이 고칠 수 있게 보관하는 골격 (원본 해상도 px) */
@@ -31,6 +35,8 @@ export interface Skeleton {
   joints: DetectedJoints;
   /** 튜브별 [시작 반지름, 끝 반지름] px */
   radii: Record<string, [number, number]>;
+  /** 색 경계 보정으로 옮긴 튜브 중심선 이동량 px (없으면 0) */
+  offsets?: Record<string, Vec2>;
   wheels: { c: Vec2; r: number }[];
   facing: 'right' | 'left';
 }
@@ -48,7 +54,7 @@ export type DetectResult =
 
 const WORK_MAX = 800;
 
-interface Work { w: number; h: number; f: number; gx: Float32Array; gy: Float32Array; mag: Float32Array; norm: number }
+interface Work { w: number; h: number; f: number; gx: Float32Array; gy: Float32Array; mag: Float32Array; norm: number; sm: Float32Array[] }
 
 function prepare(inp: DetectInput): Work {
   const f = Math.min(1, WORK_MAX / Math.max(inp.width, inp.height));
@@ -92,7 +98,7 @@ function prepare(inp: DetectInput): Work {
   for (let i = 0; i < mag.length; i += 7) if (mag[i] > 0.02) sample.push(mag[i]);
   sample.sort((a, b) => a - b);
   const norm = sample.length ? sample[Math.floor(sample.length * 0.9)] : 1;
-  return { w, h, f, gx, gy, mag, norm: Math.max(norm, 0.05) };
+  return { w, h, f, gx, gy, mag, norm: Math.max(norm, 0.05), sm };
 }
 
 function blur3(src: Float32Array, w: number, h: number): Float32Array {
@@ -203,13 +209,12 @@ function sampleGrad(wk: Work, x: number, y: number, nx: number, ny: number): num
   return (g(i) * (1 - tx) + g(i + 1) * tx) * (1 - ty) + (g(i + w) * (1 - tx) + g(i + w + 1) * tx) * ty;
 }
 
-/** 선분 P→Q 를 중심선으로 하는 튜브의 양쪽 경계 강도. r0(시작)·r1(끝) 테이퍼 탐색 */
+/** 선분 P→Q 를 중심선으로 하는 튜브의 양쪽 경계 강도. r0(시작)·r1(끝) 테이퍼 탐색 (관절점 맞추기용) */
 function tubeScore(wk: Work, P: Vec2, Q: Vec2, rLo: number, rHi: number, taper = false): { s: number; r0: number; r1: number } {
   const dx = Q.x - P.x, dy = Q.y - P.y, len = Math.hypot(dx, dy);
   if (len < 4) return { s: 0, r0: rLo, r1: rLo };
   const nx = -dy / len, ny = dx / len;
   const N = 18, steps = 7;
-  // 샘플별·반지름별 경계 강도 표
   const tab = new Float32Array(N * (steps + 1));
   for (let k = 0; k <= steps; k++) {
     const r = rLo + ((rHi - rLo) * k) / steps;
@@ -225,11 +230,7 @@ function tubeScore(wk: Work, P: Vec2, Q: Vec2, rLo: number, rHi: number, taper =
   for (let k0 = 0; k0 <= steps; k0++) {
     for (let k1 = taper ? 0 : k0; k1 <= (taper ? steps : k0); k1++) {
       let sum = 0;
-      for (let i = 0; i < N; i++) {
-        // 테이퍼: 샘플 위치에 따라 반지름 인덱스 보간 (가까운 칸 사용)
-        const kk = Math.round(k0 + ((k1 - k0) * i) / (N - 1));
-        sum += tab[i * (steps + 1) + kk];
-      }
+      for (let i = 0; i < N; i++) sum += tab[i * (steps + 1) + Math.round(k0 + ((k1 - k0) * i) / (N - 1))];
       if (sum > bestS) { bestS = sum; b0 = k0; b1 = k1; }
     }
   }
@@ -242,7 +243,8 @@ const lerp = (a: Vec2, b: Vec2, t: number): Vec2 => ({ x: a.x + (b.x - a.x) * t,
 interface TubeDef { id: string; P: Vec2; Q: Vec2; d: [number, number]; w: number }
 
 /** 관절점 → 튜브 중심선 (좌표계 무관). 포크는 휨을 반영해 두 구간 */
-export function tubeLines(j: DetectedJoints): TubeDef[] {
+export function tubeLines(j0: DetectedJoints): TubeDef[] {
+  const j = { ...j0, ttHead: j0.ttHead ?? 0.12, dtHead: j0.dtHead ?? 0.15 };
   const forkTop = lerp(j.headBottom, j.headTop, -0.12);
   const fdx = j.frontAxle.x - forkTop.x, fdy = j.frontAxle.y - forkTop.y, fl = Math.hypot(fdx, fdy) || 1;
   // 블레이드 중간점: 진행 방향(앞)으로 휨
@@ -254,8 +256,8 @@ export function tubeLines(j: DetectedJoints): TubeDef[] {
     { id: 'chain_stays', P: j.rearAxle, Q: j.bb, d: [12, 32], w: 0.5 },
     { id: 'seat_stays', P: j.rearAxle, Q: lerp(j.seatTop, j.bb, j.ssJoin), d: [10, 28], w: 0.6 },
     { id: 'seat_tube', P: j.bb, Q: j.seatTop, d: [24, 46], w: 1 },
-    { id: 'top_tube', P: lerp(j.seatTop, j.bb, j.ttJoin), Q: lerp(j.headTop, j.headBottom, 0.12), d: [20, 64], w: 1 },
-    { id: 'down_tube', P: j.bb, Q: lerp(j.headBottom, j.headTop, 0.15), d: [26, 76], w: 1 },
+    { id: 'top_tube', P: lerp(j.seatTop, j.bb, j.ttJoin), Q: lerp(j.headTop, j.headBottom, j.ttHead), d: [20, 64], w: 1 },
+    { id: 'down_tube', P: j.bb, Q: lerp(j.headBottom, j.headTop, j.dtHead), d: [26, 76], w: 1 },
     { id: 'head_tube', P: j.headBottom, Q: j.headTop, d: [30, 70], w: 0.7 },
     { id: 'fork_blades', P: forkTop, Q: forkMid, d: [16, 48], w: 0.4 },
     { id: 'fork_blades#2', P: forkMid, Q: j.frontAxle, d: [12, 44], w: 0.4 },
@@ -272,6 +274,13 @@ function totalScore(wk: Work, j: DetectedJoints, j0: DetectedJoints, pxPerMm: nu
   for (const k of ['bb', 'seatTop', 'headTop', 'headBottom', 'rearAxle', 'frontAxle'] as PKey[]) pen += ((j[k].x - j0[k].x) ** 2 + (j[k].y - j0[k].y) ** 2) / (R * R);
   // 기하 제약: 헤드튜브 위가 아래보다 높고, 시트튜브는 BB 위
   if (j.headTop.y > j.headBottom.y - 3 || j.seatTop.y > j.bb.y - 10) pen += 10;
+  // 시트튜브는 탑튜브 접합 위로, 헤드튜브는 탑튜브 접합 위로 많이 튀어나오지 않음
+  // (시트포스트·스페이서·스템을 튜브로 착각해 늘어나는 것 방지)
+  const stLen = Math.hypot(j.seatTop.x - j.bb.x, j.seatTop.y - j.bb.y);
+  const htLen = Math.hypot(j.headTop.x - j.headBottom.x, j.headTop.y - j.headBottom.y);
+  const overSt = (j.ttJoin * stLen) / pxPerMm - 45, overHt = (j.ttHead * htLen) / pxPerMm - 35;
+  if (overSt > 0) pen += (overSt / 30) ** 2;
+  if (overHt > 0) pen += (overHt / 30) ** 2;
   return s - prior * pen;
 }
 
@@ -281,10 +290,12 @@ function descend(wk: Work, j0: DetectedJoints, pxPerMm: number, R: number, opts:
   let cur = totalScore(wk, j, j0, pxPerMm, R, opts.prior);
   const keys = (['bb', 'seatTop', 'headTop', 'headBottom', ...(opts.moveAxles ? ['rearAxle', 'frontAxle'] : [])] as PKey[]).filter((k) => !opts.fixed?.includes(k));
   const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
-  const scalars: { k: 'ssJoin' | 'ttJoin' | 'forkBend'; lo: number; hi: number; step: number }[] = [
+  const scalars: { k: 'ssJoin' | 'ttJoin' | 'forkBend' | 'ttHead' | 'dtHead'; lo: number; hi: number; step: number }[] = [
+    { k: 'ttHead', lo: 0.04, hi: 0.5, step: 0.04 },
+    { k: 'dtHead', lo: 0.04, hi: 0.5, step: 0.04 },
     { k: 'ssJoin', lo: 0.02, hi: 0.45, step: 0.04 },
     { k: 'ttJoin', lo: 0, hi: 0.3, step: 0.03 },
-    { k: 'forkBend', lo: 0, hi: 0.08, step: 0.015 },
+    { k: 'forkBend', lo: -0.09, hi: 0.03, step: 0.015 },
   ];
   for (const stepK of opts.steps) {
     const step = R * stepK;
@@ -329,35 +340,137 @@ function templateJoints(rear: Vec2, front: Vec2, presetIdx: number, facing: 'rig
   return {
     rearAxle: rear, frontAxle: front,
     bb: map(G.bb), seatTop: map(G.seatTop), headTop: map(G.headTop), headBottom: map(G.headBottom),
-    ssJoin, ttJoin: 0.04, forkBend: PRESETS[presetIdx].params.forkStyle === 'curved' ? 0.04 : 0,
+    ssJoin, ttJoin: 0.04, ttHead: 0.15, dtHead: 0.18, forkBend: PRESETS[presetIdx].params.forkStyle === 'curved' ? -0.04 : 0,
   };
 }
 
+// ───────────── 색 기반 경계 보정 ─────────────
+
+function labAt(wk: Work, x: number, y: number): [number, number, number] | null {
+  const xi = Math.round(x), yi = Math.round(y);
+  if (xi < 0 || yi < 0 || xi >= wk.w || yi >= wk.h) return null;
+  const i = yi * wk.w + xi;
+  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const r = lin(wk.sm[0][i]), g = lin(wk.sm[1][i]), b = lin(wk.sm[2][i]);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const q = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * q, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * q, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * q];
+}
+
+/** 메인 튜브 중심선을 따라 프레임 색 추정 (밝은 반사광·깊은 그림자 제외한 중앙값) */
+function frameColor(wk: Work, lines: TubeDef[]): [number, number, number] | null {
+  const samples: [number, number, number][] = [];
+  for (const t of lines) {
+    if (!['seat_tube', 'down_tube', 'top_tube'].includes(t.id)) continue;
+    for (let i = 0; i < 24; i++) {
+      const u = 0.2 + (0.6 * i) / 23;
+      const c = labAt(wk, t.P.x + (t.Q.x - t.P.x) * u, t.P.y + (t.Q.y - t.P.y) * u);
+      if (c) samples.push(c);
+    }
+  }
+  if (samples.length < 10) return null;
+  samples.sort((p, q) => p[0] - q[0]);
+  const core = samples.slice(Math.floor(samples.length * 0.1), Math.ceil(samples.length * 0.7));
+  const med = (k: number) => { const v = core.map((c) => c[k]).sort((p, q) => p - q); return v[Math.floor(v.length / 2)]; };
+  return [med(0), med(1), med(2)];
+}
+
+/**
+ * 튜브 경계를 색으로 다시 찾기: 중심선 샘플마다 양옆으로 훑어 프레임 색이 끝나는 지점.
+ * 반사광 줄(짧게 끊기는 다른 색)은 건너뛰고, 위·아래를 따로 재서 중심 치우침까지 보정.
+ * 신뢰할 만한 샘플이 부족하면 null (경계 강도 기반 결과 유지).
+ */
+function refineByColor(wk: Work, P: Vec2, Q: Vec2, rLo: number, rHi: number, fc: [number, number, number]) {
+  const dx = Q.x - P.x, dy = Q.y - P.y, len = Math.hypot(dx, dy);
+  if (len < 8) return null;
+  const nx = -dy / len, ny = dx / len;
+  const tol2 = 0.075 * 0.075;
+  const isFrame = (c: [number, number, number] | null) => !!c && (c[0] - fc[0]) ** 2 * 0.15 + (c[1] - fc[1]) ** 2 + (c[2] - fc[2]) ** 2 < tol2;
+  const dMax = rHi * 1.35;
+  const scan = (cx: number, cy: number, sg: number): number | null => {
+    let last = 0;
+    for (let d = 0; d <= dMax; d += 0.5) {
+      if (isFrame(labAt(wk, cx + nx * d * sg, cy + ny * d * sg))) { last = d; continue; }
+      // 반사광·데칼 같은 짧은 끊김은 건너뜀 (튜브 반지름의 40% 이내에 프레임 색이 다시 나오면 계속)
+      let resumed = false;
+      for (let k = 0.5; k <= Math.max(3, rLo * 0.8) && d + k <= dMax; k += 0.5) {
+        if (isFrame(labAt(wk, cx + nx * (d + k) * sg, cy + ny * (d + k) * sg))) { d += k; last = d; resumed = true; break; }
+      }
+      if (!resumed) return last + 0.5;
+    }
+    return null; // 끝까지 프레임 색 → 배경과 구분 불가
+  };
+  const rows: { t: number; a: number; b: number }[] = [];
+  const N = 24;
+  for (let i = 0; i < N; i++) {
+    const t = 0.12 + (0.76 * i) / (N - 1);
+    const cx = P.x + dx * t, cy = P.y + dy * t;
+    // 중심이 반사광 위여도 되도록: 중심 ±r/2 안에 프레임 색이 하나라도 있어야 함
+    let seed = false;
+    for (let o = -rLo * 0.6; o <= rLo * 0.6; o += 0.5) if (isFrame(labAt(wk, cx + nx * o, cy + ny * o))) { seed = true; break; }
+    if (!seed) continue;
+    const a = scan(cx, cy, 1), b = scan(cx, cy, -1);
+    if (a === null || b === null) continue;
+    rows.push({ t, a, b });
+  }
+  if (rows.length < N * 0.4) return null;
+  const med = (v: number[]) => { const x = v.slice().sort((p, q) => p - q); return x[Math.floor(x.length / 2)]; };
+  const off = med(rows.map((r) => (r.a - r.b) / 2));
+  const first = rows.filter((r) => r.t < 0.5), second = rows.filter((r) => r.t >= 0.5);
+  const rad = (rs: typeof rows) => med(rs.map((r) => (r.a + r.b) / 2));
+  const rm = rad(rows);
+  if (rm < rLo * 0.6 || rm > rHi * 1.25) return null;
+  // 테이퍼: 앞/뒤 절반의 중앙값을 t=0,1 로 외삽 (과한 테이퍼는 억제)
+  let r0 = rm, r1 = rm;
+  if (first.length >= 4 && second.length >= 4) {
+    const ra = rad(first), rb = rad(second);
+    const slope = (rb - ra) / 0.5;
+    r0 = Math.max(rm * 0.6, rm - slope * 0.5); r1 = Math.min(rm * 1.6, rm + slope * 0.5);
+  }
+  return { off, r0, r1, nx, ny };
+}
+
 /** 관절점 → 최종 튜브 (테이퍼 반지름 추정, 원본 해상도) */
-function buildResult(wk: Work, j: DetectedJoints, pxPerMm: number, fixedRadii?: Record<string, [number, number]>) {
+function buildResult(wk: Work, j: DetectedJoints, pxPerMm: number, fixedRadii?: Record<string, [number, number]>, fixedOffsets?: Record<string, Vec2>) {
   const inv = 1 / wk.f;
   const up = (p: Vec2): Vec2 => ({ x: p.x * inv, y: p.y * inv });
   const radii: Record<string, [number, number]> = {};
+  const offsets: Record<string, Vec2> = {};
   const tubes: { id: string; segs: TubeSegment[] }[] = [];
-  for (const t of tubeLines(j)) {
+  const lines = tubeLines(j);
+  // 색 보정은 유채색 프레임에서만: 검정·흰색·회색은 반사광 때문에 밝기가 크게 변해 배경과 구분이 안 됨
+  const fc0 = fixedRadii ? null : frameColor(wk, lines);
+  const fc = fc0 && Math.hypot(fc0[1], fc0[2]) > 0.035 ? fc0 : null;
+  for (const t of lines) {
     const base = t.id.split('#')[0];
     let r: [number, number];
-    if (fixedRadii?.[t.id]) r = fixedRadii[t.id];
-    else {
-      const sc = tubeScore(wk, t.P, t.Q, (t.d[0] / 2) * pxPerMm, (t.d[1] / 2) * pxPerMm, true);
+    let P = t.P, Q = t.Q;
+    if (fixedRadii?.[t.id]) {
+      r = fixedRadii[t.id];
+      const o = fixedOffsets?.[t.id];
+      if (o) { P = { x: t.P.x + o.x * wk.f, y: t.P.y + o.y * wk.f }; Q = { x: t.Q.x + o.x * wk.f, y: t.Q.y + o.y * wk.f }; }
+    } else {
+      const rLo = (t.d[0] / 2) * pxPerMm, rHi = (t.d[1] / 2) * pxPerMm;
+      const sc = tubeScore(wk, t.P, t.Q, rLo, rHi, true);
       r = [sc.r0 * inv, sc.r1 * inv];
+      const ref = fc ? refineByColor(wk, t.P, t.Q, rLo, rHi, fc) : null;
+      if (ref) {
+        // 색 경계 결과 사용: 중심을 치우친 만큼 옮기고 바깥 경계까지 반지름
+        P = { x: t.P.x + ref.nx * ref.off, y: t.P.y + ref.ny * ref.off };
+        Q = { x: t.Q.x + ref.nx * ref.off, y: t.Q.y + ref.ny * ref.off };
+        r = [ref.r0 * inv, ref.r1 * inv];
+      }
+      // 덜 덮으면 원래 색이 비쳐 더 눈에 띄므로 약간 여유
+      r = [r[0] * 1.06, r[1] * 1.06];
     }
     radii[t.id] = r;
-    const seg: TubeSegment = { p0: up(t.P), p1: up(t.Q), radius0: r[0], radius1: r[1] };
+    offsets[t.id] = { x: (P.x - t.P.x) * inv, y: (P.y - t.P.y) * inv };
+    const seg: TubeSegment = { p0: up(P), p1: up(Q), radius0: r[0], radius1: r[1] };
     const ex = tubes.find((x) => x.id === base);
     if (ex) ex.segs.push(seg); else tubes.push({ id: base, segs: [seg] });
   }
-  // 포크 두 구간의 이음매 반지름 통일
-  if (radii['fork_blades'] && radii['fork_blades#2']) {
-    const fb = tubes.find((x) => x.id === 'fork_blades')!.segs;
-    const m = (fb[0].radius1 + fb[1].radius0) / 2;
-    fb[0].radius1 = m; fb[1].radius0 = m;
-  }
+  joinForkSegments(tubes);
   const dt = Math.max(radii['down_tube'][0], radii['seat_tube'][0]);
   const bbR = fixedRadii?.['bb_shell']?.[0] ?? Math.max(dt * 1.1, 21 * pxPerMm * inv);
   radii['bb_shell'] = [bbR, bbR];
@@ -366,7 +479,17 @@ function buildResult(wk: Work, j: DetectedJoints, pxPerMm: number, fixedRadii?: 
   const joints: DetectedJoints = {
     ...j, rearAxle: up(j.rearAxle), frontAxle: up(j.frontAxle), bb, seatTop: up(j.seatTop), headTop: up(j.headTop), headBottom: up(j.headBottom),
   };
-  return { joints, radii, tubes };
+  return { joints, radii, tubes, offsets };
+}
+
+/** 포크 두 구간의 이음매(위치·반지름) 맞추기 */
+function joinForkSegments(tubes: { id: string; segs: TubeSegment[] }[]) {
+  const fb = tubes.find((x) => x.id === 'fork_blades')?.segs;
+  if (!fb || fb.length < 2) return;
+  const m = (fb[0].radius1 + fb[1].radius0) / 2;
+  fb[0].radius1 = m; fb[1].radius0 = m;
+  const p = { x: (fb[0].p1.x + fb[1].p0.x) / 2, y: (fb[0].p1.y + fb[1].p0.y) / 2 };
+  fb[0].p1 = p; fb[1].p0 = { ...p };
 }
 
 const scaleJoints = (j: DetectedJoints, f: number): DetectedJoints => {
@@ -405,7 +528,7 @@ export function detectFrame(inp: DetectInput, onProgress?: (msg: string) => void
   return {
     ok: true,
     skeleton: {
-      joints: res.joints, radii: res.radii, facing: best.facing,
+      joints: res.joints, radii: res.radii, offsets: res.offsets, facing: best.facing,
       wheels: [wheels.rear, wheels.front].map((c) => ({ c: { x: c.c.x * inv, y: c.c.y * inv }, r: c.r * inv })),
     },
     tubes: res.tubes,
@@ -428,8 +551,8 @@ export function snapSkeleton(wk: Work, sk: Skeleton, wheelDiameterMm: number, op
   if (opts.snap) {
     j = descend(wk, j, pxPerMm, R, { steps: [0.02, 0.01, 0.005], prior: 2.5, fixed: opts.pinned }).joints;
   }
-  const res = buildResult(wk, j, pxPerMm, opts.keepRadii ? sk.radii : undefined);
-  return { skeleton: { ...sk, joints: res.joints, radii: res.radii }, tubes: res.tubes };
+  const res = buildResult(wk, j, pxPerMm, opts.keepRadii ? sk.radii : undefined, opts.keepRadii ? sk.offsets : undefined);
+  return { skeleton: { ...sk, joints: res.joints, radii: res.radii, offsets: res.offsets }, tubes: res.tubes };
 }
 
 /** 골격 → 튜브 (반지름 그대로, 작업 이미지 없이) */
@@ -437,11 +560,13 @@ export function skeletonTubes(sk: Skeleton): { id: string; segs: TubeSegment[] }
   const tubes: { id: string; segs: TubeSegment[] }[] = [];
   for (const t of tubeLines(sk.joints)) {
     const r = sk.radii[t.id] ?? [10, 10];
+    const o = sk.offsets?.[t.id] ?? { x: 0, y: 0 };
     const base = t.id.split('#')[0];
-    const seg: TubeSegment = { p0: t.P, p1: t.Q, radius0: r[0], radius1: r[1] };
+    const seg: TubeSegment = { p0: { x: t.P.x + o.x, y: t.P.y + o.y }, p1: { x: t.Q.x + o.x, y: t.Q.y + o.y }, radius0: r[0], radius1: r[1] };
     const ex = tubes.find((x) => x.id === base);
     if (ex) ex.segs.push(seg); else tubes.push({ id: base, segs: [seg] });
   }
+  joinForkSegments(tubes);
   const bbR = sk.radii['bb_shell']?.[0] ?? 20;
   tubes.push({ id: 'bb_shell', segs: [{ p0: { x: sk.joints.bb.x - 1, y: sk.joints.bb.y }, p1: { x: sk.joints.bb.x + 1, y: sk.joints.bb.y }, radius0: bbR, radius1: bbR }] });
   return tubes;

@@ -39,7 +39,8 @@ export interface CompiledFrame {
   partShading: ('synthetic' | 'photo')[];
   partPixels: Int32Array[];
   partBounds: { x0: number; y0: number; x1: number; y1: number }[];
-  photo?: { rgb: Float32Array; L: Float32Array; stats: PhotoStats[] };
+  /** Lclean: 원래 데칼·로고를 지운 밝기 (튜브 방향 중앙값) */
+  photo?: { rgb: Float32Array; L: Float32Array; Lclean: Float32Array; stats: PhotoStats[] };
 }
 
 /** 축 체인을 '읽는 방향'(왼→오, 수직에 가까우면 아래→위)으로 정렬 */
@@ -167,7 +168,7 @@ export function compileFrame(frame: FrameCanvas): CompiledFrame {
       L[i] = linearToOklab(lr, lg, lb)[0];
     }
     const stats = partPixels.map((list) => percentileStats(L, list));
-    cf.photo = { rgb, L, stats };
+    cf.photo = { rgb, L, Lclean: cleanLuminance(cf, L), stats };
   }
   return cf;
 }
@@ -241,4 +242,52 @@ export function tubeDiameter(cf: CompiledFrame, partId: string): number {
 /** 텍스트가 튜브 높이의 ~75%를 차지하도록 가로 길이(mm) 추정 */
 export function fitTextWidth(dia: number, text: string): number {
   return Math.round(dia * 0.75 * (0.72 * Math.max(1, text.length) + 0.4));
+}
+
+/**
+ * 원래 데칼·로고 지우기용 밝기.
+ * 튜브 음영·반사광은 튜브를 따라 거의 일정하고 글자는 짧게 바뀌므로,
+ * 픽셀마다 "같은 단면 위치(u), 튜브 방향 앞뒤 ±WIN mm" 밝기의 중앙값을 쓴다.
+ */
+export function cleanLuminance(cf: CompiledFrame, L: Float32Array): Float32Array {
+  const out = new Float32Array(L);
+  const CH = 25;      // 튜브 방향 칸 (mm)
+  const WIN = 4;      // 앞뒤 칸 수 → ±100mm
+  const UB = 16;      // 단면 칸 수
+  cf.partPixels.forEach((list, pi) => {
+    if (cf.partShading[pi] !== 'photo' || !list.length || !cf.partAxis[pi].length) return;
+    const nC = Math.max(1, Math.ceil(cf.partLen[pi] / CH) + 1);
+    const cells: number[][] = Array.from({ length: nC * UB }, () => []);
+    const cellOf = (k: number) => {
+      const c = Math.max(0, Math.min(nC - 1, Math.floor(cf.s[k] / CH)));
+      const b = Math.max(0, Math.min(UB - 1, Math.floor(((cf.d[k] / Math.max(cf.r[k], 0.5)) * 0.5 + 0.5) * UB)));
+      return [c, b];
+    };
+    for (let n = 0; n < list.length; n++) {
+      const k = list[n];
+      const [c, b] = cellOf(k);
+      cells[c * UB + b].push(L[k]);
+    }
+    // 칸별 창 중앙값
+    const med = new Float32Array(nC * UB).fill(NaN);
+    for (let b = 0; b < UB; b++) {
+      for (let c = 0; c < nC; c++) {
+        const vals: number[] = [];
+        for (let cc = Math.max(0, c - WIN); cc <= Math.min(nC - 1, c + WIN); cc++) {
+          const cell = cells[cc * UB + b];
+          for (let i = 0; i < cell.length; i += cell.length > 200 ? 3 : 1) vals.push(cell[i]);
+        }
+        if (vals.length < 5) continue;
+        vals.sort((x, y) => x - y);
+        med[c * UB + b] = vals[vals.length >> 1];
+      }
+    }
+    for (let n = 0; n < list.length; n++) {
+      const k = list[n];
+      const [c, b] = cellOf(k);
+      const v = med[c * UB + b];
+      if (!Number.isNaN(v)) out[k] = v;
+    }
+  });
+  return out;
 }

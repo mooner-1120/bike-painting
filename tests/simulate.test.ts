@@ -98,3 +98,26 @@ describe('simulate', () => {
     expect(ms).toBeLessThan(400);
   });
 });
+
+import { cleanLuminance } from '../src/engine/compile';
+describe('원래 데칼 지우기 (cleanLuminance)', () => {
+  it('튜브 방향으로 짧은 밝기 변화(글자)는 지우고 단면 음영은 유지', () => {
+    const c2 = { ...cf, partShading: cf.partShading.map(() => 'photo' as const) };
+    const pi = c2.partIds.indexOf('down_tube');
+    const L = new Float32Array(c2.N);
+    // 단면 음영: u 에 따라 0.2~0.6, 글자: s 가 300~340mm 구간에 +0.5
+    for (let k = 0; k < c2.N; k++) {
+      L[k] = 0.4 + 0.2 * (c2.d[k] / Math.max(c2.r[k], 0.5));
+      if (c2.part[k] === pi && c2.s[k] > 300 && c2.s[k] < 340) L[k] += 0.5;
+    }
+    const Lc = cleanLuminance(c2, L);
+    let errText = 0, errShade = 0, n1 = 0, n2 = 0;
+    for (const k of c2.partPixels[pi]) {
+      const base = 0.4 + 0.2 * (c2.d[k] / Math.max(c2.r[k], 0.5));
+      if (c2.s[k] > 305 && c2.s[k] < 335) { errText += Math.abs(Lc[k] - base); n1++; }
+      else if (c2.s[k] > 450 && c2.s[k] < 550) { errShade += Math.abs(Lc[k] - base); n2++; }
+    }
+    expect(errText / n1).toBeLessThan(0.06);   // 글자 +0.5 가 거의 사라짐
+    expect(errShade / n2).toBeLessThan(0.03);  // 단면 음영 유지
+  });
+});
