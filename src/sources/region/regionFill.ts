@@ -138,6 +138,15 @@ export function refineWand(region: Uint8Array, img: ImageData, sx: number, sy: n
   return r;
 }
 
+export function circleHasAny(mask: Uint8Array, W: number, H: number, cx: number, cy: number, r: number): boolean {
+  const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(W - 1, Math.ceil(cx + r));
+  const y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(H - 1, Math.ceil(cy + r));
+  for (let y = y0; y <= y1; y++)
+    for (let x = x0; x <= x1; x++)
+      if (mask[y * W + x] && (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r) return true;
+  return false;
+}
+
 export function paintCircle(mask: Uint8Array, W: number, H: number, cx: number, cy: number, r: number, value: number) {
   const x0 = Math.max(0, Math.floor(cx - r)), x1 = Math.min(W - 1, Math.ceil(cx + r));
   const y0 = Math.max(0, Math.floor(cy - r)), y1 = Math.min(H - 1, Math.ceil(cy + r));

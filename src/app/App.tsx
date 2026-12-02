@@ -48,8 +48,11 @@ export function App() {
   // 단축키
   useEffect(() => {
     const kd = (e: KeyboardEvent) => {
+      // 글자를 입력하는 칸에서는 브라우저 기본 동작(입력 취소)을 그대로 둔다. 슬라이더·체크박스 등에서는 앱 되돌리기.
       const t = e.target as HTMLElement;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+      const typing = t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && ['text', 'number', 'search', ''].includes((t as HTMLInputElement).type)));
+      if (typing) return;
+      if (t && t.tagName === 'SELECT' && !(e.ctrlKey || e.metaKey)) return;
       const st = useStore.getState();
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? st.redo() : st.undo(); }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); st.redo(); }

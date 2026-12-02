@@ -1,0 +1,325 @@
+// 사진/도면에서 프레임 튜브 자동 맞추기 (순수 TS — Web Worker 에서 실행)
+//
+// 1) 작업 해상도(최대 800px)로 줄여 색 경계(그래디언트) 계산
+// 2) 원형 허프 변환으로 바퀴 2개 → 앞/뒤 축, 바퀴 반지름(→ mm 스케일)
+// 3) 프리셋 프레임 형태를 두 축에 맞춰 올린 뒤, 관절점(BB·시트튜브 끝·헤드튜브 위/아래)을
+//    움직여 각 튜브의 "양쪽 평행 경계선"에 가장 잘 맞도록 좌표 하강 최적화
+//    (프리셋 5종 × 진행 방향 2가지 중 최고 점수 채택)
+import type { TubeSegment, Vec2 } from '../../types';
+import { computeGeometry } from '../parametric/geometry';
+import { PRESETS } from '../parametric/presets';
+
+export interface DetectInput {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray; // RGBA
+  wheelDiameterMm: number;
+}
+
+export interface DetectedJoints { rearAxle: Vec2; frontAxle: Vec2; bb: Vec2; seatTop: Vec2; headTop: Vec2; headBottom: Vec2 }
+
+export type DetectResult =
+  | {
+      ok: true;
+      facing: 'right' | 'left';
+      wheels: { c: Vec2; r: number }[];       // 원본 해상도 px
+      joints: DetectedJoints;                  // 원본 해상도 px
+      tubes: { id: string; seg: TubeSegment }[];
+      scale: number;                           // mm / px (바퀴 외경 기준)
+      confidence: number;                      // 0~1 대략적인 신뢰도
+      preset: string;
+    }
+  | { ok: false; reason: string };
+
+const WORK_MAX = 800;
+
+interface Work { w: number; h: number; f: number; gx: Float32Array; gy: Float32Array; mag: Float32Array; norm: number }
+
+function prepare(inp: DetectInput): Work {
+  const f = Math.min(1, WORK_MAX / Math.max(inp.width, inp.height));
+  const w = Math.max(8, Math.round(inp.width * f)), h = Math.max(8, Math.round(inp.height * f));
+  const ch = [new Float32Array(w * h), new Float32Array(w * h), new Float32Array(w * h)];
+  // 박스 다운샘플
+  for (let y = 0; y < h; y++) {
+    const sy0 = Math.floor(y / f), sy1 = Math.max(sy0 + 1, Math.min(inp.height, Math.floor((y + 1) / f)));
+    for (let x = 0; x < w; x++) {
+      const sx0 = Math.floor(x / f), sx1 = Math.max(sx0 + 1, Math.min(inp.width, Math.floor((x + 1) / f)));
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let yy = sy0; yy < sy1; yy++) {
+        for (let xx = sx0; xx < sx1; xx++) {
+          const i = (yy * inp.width + xx) * 4;
+          const a = inp.data[i + 3] / 255;
+          r += (inp.data[i] * a + 255 * (1 - a)); g += (inp.data[i + 1] * a + 255 * (1 - a)); b += (inp.data[i + 2] * a + 255 * (1 - a));
+          n++;
+        }
+      }
+      const o = y * w + x;
+      ch[0][o] = r / n / 255; ch[1][o] = g / n / 255; ch[2][o] = b / n / 255;
+    }
+  }
+  const sm = ch.map((c) => blur3(blur3(c, w, h), w, h));
+  const gx = new Float32Array(w * h), gy = new Float32Array(w * h), mag = new Float32Array(w * h);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      let best = -1, bx = 0, by = 0;
+      for (const c of sm) {
+        const sx = (c[i - w + 1] + 2 * c[i + 1] + c[i + w + 1]) - (c[i - w - 1] + 2 * c[i - 1] + c[i + w - 1]);
+        const sy = (c[i + w - 1] + 2 * c[i + w] + c[i + w + 1]) - (c[i - w - 1] + 2 * c[i - w] + c[i - w + 1]);
+        const m = sx * sx + sy * sy;
+        if (m > best) { best = m; bx = sx; by = sy; }
+      }
+      gx[i] = bx; gy[i] = by; mag[i] = Math.sqrt(best);
+    }
+  }
+  // 정규화 기준: 강한 경계의 대표값
+  const sample: number[] = [];
+  for (let i = 0; i < mag.length; i += 7) if (mag[i] > 0.02) sample.push(mag[i]);
+  sample.sort((a, b) => a - b);
+  const norm = sample.length ? sample[Math.floor(sample.length * 0.9)] : 1;
+  return { w, h, f, gx, gy, mag, norm: Math.max(norm, 0.05) };
+}
+
+function blur3(src: Float32Array, w: number, h: number): Float32Array {
+  const t = new Float32Array(w * h), o = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    t[i] = (src[i - (x > 0 ? 1 : 0)] + src[i] + src[i + (x < w - 1 ? 1 : 0)]) / 3;
+  }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = y * w + x;
+    o[i] = (t[i - (y > 0 ? w : 0)] + t[i] + t[i + (y < h - 1 ? w : 0)]) / 3;
+  }
+  return o;
+}
+
+// ───────────── 바퀴 (원형 허프) ─────────────
+
+interface Circle { c: Vec2; r: number; score: number }
+
+export function findWheels(wk: Work): { rear: Circle; front: Circle } | null {
+  const { w, h, gx, gy, mag, norm } = wk;
+  const edges: number[] = [];
+  const th = norm * 0.35;
+  for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) if (mag[y * w + x] > th) edges.push(y * w + x);
+  if (edges.length < 50) return null;
+  const base = Math.min(w, h * 1.7);
+  const rMin = Math.max(10, Math.round(base * 0.08)), rMax = Math.round(base * 0.32);
+  const acc = new Uint16Array(w * h);
+  const cands: Circle[] = [];
+  for (let r = rMin; r <= rMax; r += 2) {
+    acc.fill(0);
+    let maxV = 0;
+    for (const i of edges) {
+      const m = mag[i];
+      const ux = gx[i] / m, uy = gy[i] / m;
+      const x = i % w, y = (i / w) | 0;
+      for (const s of [1, -1]) {
+        const cx = Math.round(x + ux * r * s), cy = Math.round(y + uy * r * s);
+        if (cx < 0 || cy < 0 || cx >= w || cy >= h) continue;
+        const v = ++acc[cy * w + cx];
+        if (v > maxV) maxV = v;
+      }
+    }
+    if (maxV < 8) continue;
+    // 3x3 합으로 후보 추출 + 비최대 억제
+    const local: Circle[] = [];
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      if (acc[i] < maxV * 0.45) continue;
+      const v = acc[i - w - 1] + acc[i - w] + acc[i - w + 1] + acc[i - 1] + acc[i] + acc[i + 1] + acc[i + w - 1] + acc[i + w] + acc[i + w + 1];
+      local.push({ c: { x, y }, r, score: v / (2 * Math.PI * r) });
+    }
+    local.sort((a, b) => b.score - a.score);
+    const picked: Circle[] = [];
+    for (const c of local) {
+      if (picked.length >= 4) break;
+      if (picked.every((p) => Math.hypot(p.c.x - c.c.x, p.c.y - c.c.y) > r * 0.5)) picked.push(c);
+    }
+    cands.push(...picked);
+  }
+  if (cands.length < 2) return null;
+  cands.sort((a, b) => b.score - a.score);
+  const top = cands.slice(0, 80);
+  let best: [Circle, Circle] | null = null, bestS = 0;
+  for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) {
+    const a = top[i], b = top[j];
+    const r = (a.r + b.r) / 2;
+    if (Math.abs(a.r - b.r) > 0.2 * r) continue;
+    if (Math.abs(a.c.y - b.c.y) > 0.3 * r) continue;
+    const dx = Math.abs(a.c.x - b.c.x);
+    if (dx < 2.2 * r || dx > 4.6 * r) continue;
+    const s = a.score + b.score;
+    if (s > bestS) { bestS = s; best = [a, b]; }
+  }
+  if (!best) return null;
+  const [l, rgt] = best[0].c.x < best[1].c.x ? best : [best[1], best[0]];
+  // 중심을 고정하고 가장 바깥쪽 강한 원(타이어 외곽)을 반지름으로
+  const outer = (c: Circle): Circle => {
+    let bestR = c.r, prof: number[] = [];
+    const rs: number[] = [];
+    for (let r = Math.round(c.r * 0.6); r <= Math.round(c.r * 1.35); r++) {
+      let hit = 0;
+      for (let k = 0; k < 120; k++) {
+        const a = (k / 120) * Math.PI * 2;
+        const x = Math.round(c.c.x + Math.cos(a) * r), y = Math.round(c.c.y + Math.sin(a) * r);
+        if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
+        const i = y * w + x;
+        const radial = Math.abs(gx[i] * Math.cos(a) + gy[i] * Math.sin(a));
+        if (radial > norm * 0.3) hit++;
+      }
+      prof.push(hit); rs.push(r);
+    }
+    const mx = Math.max(...prof);
+    for (let i = prof.length - 1; i >= 0; i--) if (prof[i] >= mx * 0.55) { bestR = rs[i]; break; }
+    return { ...c, r: bestR };
+  };
+  return { rear: outer(l), front: outer(rgt) };
+}
+
+// ───────────── 튜브 맞추기 ─────────────
+
+function sampleGrad(wk: Work, x: number, y: number, nx: number, ny: number): number {
+  const { w, h, gx, gy } = wk;
+  if (x < 0 || y < 0 || x >= w - 1 || y >= h - 1) return 0;
+  const x0 = x | 0, y0 = y | 0, tx = x - x0, ty = y - y0;
+  const i = y0 * w + x0;
+  const g = (j: number) => Math.abs(gx[j] * nx + gy[j] * ny);
+  return (g(i) * (1 - tx) + g(i + 1) * tx) * (1 - ty) + (g(i + w) * (1 - tx) + g(i + w + 1) * tx) * ty;
+}
+
+/** 선분 P→Q 를 중심선으로 하는 튜브가 반지름 r 일 때 양쪽 경계 강도 (최대 r 선택) */
+function tubeScore(wk: Work, P: Vec2, Q: Vec2, rLo: number, rHi: number): { s: number; r: number } {
+  const dx = Q.x - P.x, dy = Q.y - P.y, len = Math.hypot(dx, dy);
+  if (len < 4) return { s: 0, r: rLo };
+  const nx = -dy / len, ny = dx / len;
+  const N = 18;
+  let bestS = 0, bestR = rLo;
+  const steps = 7;
+  for (let k = 0; k <= steps; k++) {
+    const r = rLo + ((rHi - rLo) * k) / steps;
+    let sum = 0;
+    for (let i = 0; i < N; i++) {
+      const t = 0.12 + (0.76 * i) / (N - 1);
+      const cx = P.x + dx * t, cy = P.y + dy * t;
+      const a = sampleGrad(wk, cx + nx * r, cy + ny * r, nx, ny);
+      const b = sampleGrad(wk, cx - nx * r, cy - ny * r, nx, ny);
+      sum += Math.min(a, b);
+    }
+    const s = sum / N / wk.norm;
+    if (s > bestS) { bestS = s; bestR = r; }
+  }
+  return { s: bestS, r: bestR };
+}
+
+type JKey = 'bb' | 'seatTop' | 'headTop' | 'headBottom';
+const lerp = (a: Vec2, b: Vec2, t: number): Vec2 => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+
+/** 관절점 → 튜브 중심선 정의 (작업 좌표) */
+function tubeLines(j: DetectedJoints) {
+  return [
+    { id: 'chain_stays', P: j.rearAxle, Q: j.bb, d: [12, 30], w: 0.5 },
+    { id: 'seat_stays', P: j.rearAxle, Q: lerp(j.seatTop, j.bb, 0.07), d: [10, 26], w: 0.6 },
+    { id: 'seat_tube', P: j.bb, Q: j.seatTop, d: [24, 42], w: 1 },
+    { id: 'top_tube', P: lerp(j.seatTop, j.bb, 0.04), Q: lerp(j.headTop, j.headBottom, 0.12), d: [22, 60], w: 1 },
+    { id: 'down_tube', P: j.bb, Q: lerp(j.headBottom, j.headTop, 0.15), d: [26, 70], w: 1 },
+    { id: 'head_tube', P: j.headBottom, Q: j.headTop, d: [30, 66], w: 0.7 },
+    { id: 'fork_blades', P: lerp(j.headBottom, j.headTop, -0.12), Q: j.frontAxle, d: [16, 44], w: 0.7 },
+  ];
+}
+
+function totalScore(wk: Work, j: DetectedJoints, j0: DetectedJoints, pxPerMm: number, R: number) {
+  let s = 0;
+  for (const t of tubeLines(j)) {
+    const r = tubeScore(wk, t.P, t.Q, (t.d[0] / 2) * pxPerMm, (t.d[1] / 2) * pxPerMm);
+    s += r.s * t.w;
+  }
+  // 프리셋 형태에서 너무 멀어지지 않도록 약한 사전 확률
+  let pen = 0;
+  for (const k of ['bb', 'seatTop', 'headTop', 'headBottom'] as JKey[]) pen += ((j[k].x - j0[k].x) ** 2 + (j[k].y - j0[k].y) ** 2) / (R * R);
+  // 기하 제약: 헤드튜브는 위가 아래보다 높고, 시트튜브는 BB 위
+  if (j.headTop.y > j.headBottom.y - 3 || j.seatTop.y > j.bb.y - 10) pen += 10;
+  return s - 0.6 * pen;
+}
+
+function fitTemplate(wk: Work, rear: Vec2, front: Vec2, R: number, presetIdx: number, facing: 'right' | 'left', wheelMm: number) {
+  const g = PRESETS[presetIdx].params;
+  const G = computeGeometry(g);
+  // 템플릿 (mm, y 위) → 이미지: 복소 닮음 변환 z' = a z + b, 두 축을 일치시킴
+  const toZ = (p: Vec2) => ({ re: facing === 'right' ? p.x : -p.x, im: -p.y });
+  const p1 = toZ(G.rearAxle), p2 = toZ(G.frontAxle);
+  const q1 = { re: rear.x, im: rear.y }, q2 = { re: front.x, im: front.y };
+  const dp = { re: p2.re - p1.re, im: p2.im - p1.im }, dq = { re: q2.re - q1.re, im: q2.im - q1.im };
+  const den = dp.re * dp.re + dp.im * dp.im;
+  const a = { re: (dq.re * dp.re + dq.im * dp.im) / den, im: (dq.im * dp.re - dq.re * dp.im) / den };
+  const map = (p: Vec2): Vec2 => {
+    const z = toZ(p);
+    return { x: a.re * z.re - a.im * z.im + q1.re - (a.re * p1.re - a.im * p1.im), y: a.re * z.im + a.im * z.re + q1.im - (a.re * p1.im + a.im * p1.re) };
+  };
+  const j0: DetectedJoints = {
+    rearAxle: rear, frontAxle: front,
+    bb: map(G.bb), seatTop: map(G.seatTop), headTop: map(G.headTop), headBottom: map(G.headBottom),
+  };
+  const pxPerMm = R / (wheelMm / 2);
+  const j: DetectedJoints = { ...j0 };
+  let cur = totalScore(wk, j, j0, pxPerMm, R);
+  const keys: JKey[] = ['bb', 'seatTop', 'headTop', 'headBottom'];
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  for (const step of [R * 0.12, R * 0.06, R * 0.03, R * 0.015, R * 0.008]) {
+    for (let it = 0; it < 6; it++) {
+      let improved = false;
+      for (const k of keys) {
+        for (const [dx, dy] of dirs) {
+          const cand = { ...j, [k]: { x: j[k].x + dx * step, y: j[k].y + dy * step } };
+          const s = totalScore(wk, cand, j0, pxPerMm, R);
+          if (s > cur + 1e-6) { cur = s; j[k] = cand[k]; improved = true; }
+        }
+      }
+      if (!improved) break;
+    }
+  }
+  return { joints: j, score: cur, pxPerMm };
+}
+
+export function detectFrame(inp: DetectInput, onProgress?: (msg: string) => void): DetectResult {
+  onProgress?.('경계선 계산 중…');
+  const wk = prepare(inp);
+  onProgress?.('바퀴 찾는 중…');
+  const wheels = findWheels(wk);
+  if (!wheels) return { ok: false, reason: '바퀴 두 개를 찾지 못했습니다. 바퀴가 모두 보이는 측면 사진이어야 합니다.' };
+  const R = (wheels.rear.r + wheels.front.r) / 2;
+  onProgress?.('프레임 형태 맞추는 중…');
+  let best: { joints: DetectedJoints; score: number; pxPerMm: number; facing: 'right' | 'left'; preset: number } | null = null;
+  for (const facing of ['right', 'left'] as const) {
+    const rear = facing === 'right' ? wheels.rear.c : wheels.front.c;
+    const front = facing === 'right' ? wheels.front.c : wheels.rear.c;
+    for (let p = 0; p < PRESETS.length; p++) {
+      const r = fitTemplate(wk, rear, front, R, p, facing, inp.wheelDiameterMm);
+      if (!best || r.score > best.score) best = { ...r, facing, preset: p };
+    }
+  }
+  if (!best) return { ok: false, reason: '프레임을 찾지 못했습니다.' };
+  const inv = 1 / wk.f;
+  const up = (p: Vec2): Vec2 => ({ x: p.x * inv, y: p.y * inv });
+  const tubes: { id: string; seg: TubeSegment }[] = [];
+  for (const t of tubeLines(best.joints)) {
+    const r = tubeScore(wk, t.P, t.Q, (t.d[0] / 2) * best.pxPerMm, (t.d[1] / 2) * best.pxPerMm).r * inv;
+    tubes.push({ id: t.id, seg: { p0: up(t.P), p1: up(t.Q), radius0: r, radius1: r } });
+  }
+  const dt = tubes.find((t) => t.id === 'down_tube')!.seg.radius0;
+  const bbR = Math.max(dt * 1.1, (21 * best.pxPerMm) * inv);
+  const bb = up(best.joints.bb);
+  tubes.push({ id: 'bb_shell', seg: { p0: { x: bb.x - 1, y: bb.y }, p1: { x: bb.x + 1, y: bb.y }, radius0: bbR, radius1: bbR } });
+  const j = best.joints;
+  return {
+    ok: true,
+    facing: best.facing,
+    wheels: [wheels.rear, wheels.front].map((c) => ({ c: up(c.c), r: c.r * inv })),
+    joints: { rearAxle: up(j.rearAxle), frontAxle: up(j.frontAxle), bb, seatTop: up(j.seatTop), headTop: up(j.headTop), headBottom: up(j.headBottom) },
+    tubes,
+    scale: inp.wheelDiameterMm / (2 * R * inv),
+    // 튜브당 평균 경계 일치도 (1 = 모든 튜브 양쪽 경계가 뚜렷)
+    confidence: Math.max(0, Math.min(1, best.score / tubeLines(best.joints).reduce((a, t) => a + t.w, 0))),
+    preset: PRESETS[best.preset].name,
+  };
+}

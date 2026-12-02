@@ -157,3 +157,5 @@ details[open] { padding-bottom: 8px; }
 @media (max-width: 1100px) {
   .left, .right { width: 250px; }
 }
+
+.auto-box { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: rgba(255, 90, 54, 0.06); }

@@ -6,6 +6,7 @@ import { PRESETS } from '../sources/parametric/presets';
 import { buildScheme } from '../data/schemePresets';
 import { PARAM_H, PARAM_W } from '../sources/parametric/buildParts';
 import { uid } from './uid';
+import { regionState, type RegionEdit } from './regions';
 
 export type SourceSpec =
   | { kind: 'parametric'; presetId: string; params: GeometryParams }
@@ -32,7 +33,9 @@ export interface UiState {
   hiddenParts: string[];
   brushSize: number;            // px
   wandTol: number;
-  wandRadius: number;           // 마술봉 최대 반경 px
+  wandRadius: number;
+  wheelDiameterMm: number;      // 자동 맞추기: 바퀴 외경(타이어 포함)
+  autoBusy: boolean;           // 마술봉 최대 반경 px
   gapClose: number;             // 도면 틈 메우기 px
   recentColors: string[];
   regionVersion: number;
@@ -41,10 +44,15 @@ export interface UiState {
   renderTick: number;
 }
 
+/** 되돌리기 기록: 문서 스냅샷 또는 영역 마스크(바뀐 파트의 이전 배열) */
+export type HistEntry =
+  | { kind: 'doc'; doc: Doc }
+  | { kind: 'regions'; masks: Map<string, Uint8Array | undefined> };
+
 interface Store {
   doc: Doc;
-  past: Doc[];
-  future: Doc[];
+  past: HistEntry[];
+  future: HistEntry[];
   coalesce: { key: string; t: number } | null;
   ui: UiState;
   setDoc: (fn: (d: Doc) => Doc, coalesceKey?: string) => void;
@@ -59,6 +67,8 @@ interface Store {
   setUi: (p: Partial<UiState>) => void;
   pushRecentColor: (c: string) => void;
   bumpRegions: () => void;
+  /** 영역 편집 확정 → 되돌리기 기록에 추가 */
+  commitRegionEdit: (e: RegionEdit) => void;
 }
 
 export function defaultDoc(): Doc {
@@ -68,6 +78,30 @@ export function defaultDoc(): Doc {
 }
 
 const HISTORY_LIMIT = 120;
+const REGION_HISTORY_LIMIT = 40; // 마스크 기록은 커서 따로 제한
+
+function trimHistory(past: HistEntry[]): HistEntry[] {
+  let p = past.length > HISTORY_LIMIT ? past.slice(-HISTORY_LIMIT) : past;
+  let n = p.filter((e) => e.kind === 'regions').length;
+  while (n > REGION_HISTORY_LIMIT) {
+    const i = p.findIndex((e) => e.kind === 'regions');
+    p = p.slice(i + 1);
+    n--;
+  }
+  return p;
+}
+
+/** 영역 기록 항목을 적용하고, 반대 방향 항목을 돌려준다 */
+function swapRegions(e: Extract<HistEntry, { kind: 'regions' }>): HistEntry {
+  const rd = regionState.data;
+  const cur = new Map<string, Uint8Array | undefined>();
+  if (!rd) return { kind: 'regions', masks: cur };
+  e.masks.forEach((arr, id) => {
+    cur.set(id, rd.masks.get(id));
+    if (arr) rd.masks.set(id, arr); else rd.masks.delete(id);
+  });
+  return { kind: 'regions', masks: cur };
+}
 
 export const useStore = create<Store>((set, get) => ({
   doc: defaultDoc(),
@@ -77,7 +111,7 @@ export const useStore = create<Store>((set, get) => ({
   ui: {
     selectedStepId: null, hoverPart: null, activePart: 'top_tube', tool: 'pan', upTo: null,
     compare: false, comparePos: 0.5, background: 'studio', showWheels: true, showLineArt: true,
-    showTape: true, edgeShadow: true, hiddenParts: [], brushSize: 14, wandTol: 0.08, wandRadius: 320, gapClose: 2,
+    showTape: true, edgeShadow: true, hiddenParts: [], brushSize: 14, wandTol: 0.08, wandRadius: 320, wheelDiameterMm: 680, autoBusy: false, gapClose: 2,
     recentColors: [], regionVersion: 0, status: '', renderMs: 0, renderTick: 0,
   },
 
@@ -86,24 +120,36 @@ export const useStore = create<Store>((set, get) => ({
     const next = fn(doc);
     if (next === doc) return;
     const now = Date.now();
-    const merge = coalesceKey && coalesce && coalesce.key === coalesceKey && now - coalesce.t < 1200;
+    const merge = coalesceKey && coalesce && coalesce.key === coalesceKey && now - coalesce.t < 1200 && past[past.length - 1]?.kind === 'doc';
     set({
       doc: next,
-      past: merge ? past : [...past.slice(-HISTORY_LIMIT), doc],
+      past: merge ? past : trimHistory([...past, { kind: 'doc', doc }]),
       future: [],
       coalesce: coalesceKey ? { key: coalesceKey, t: now } : null,
     });
   },
   loadDoc: (d) => set((s) => ({ doc: d, past: [], future: [], coalesce: null, ui: { ...s.ui, selectedStepId: null, upTo: null } })),
   undo: () => {
-    const { past, doc, future } = get();
-    if (!past.length) return;
-    set({ doc: past[past.length - 1], past: past.slice(0, -1), future: [doc, ...future], coalesce: null });
+    const { past, doc, future, ui } = get();
+    const e = past[past.length - 1];
+    if (!e) return;
+    if (e.kind === 'doc') {
+      set({ doc: e.doc, past: past.slice(0, -1), future: [{ kind: 'doc', doc }, ...future], coalesce: null });
+    } else {
+      const back = swapRegions(e);
+      set({ past: past.slice(0, -1), future: [back, ...future], coalesce: null, ui: { ...ui, regionVersion: ui.regionVersion + 1, status: '파트 지정 되돌림' } });
+    }
   },
   redo: () => {
-    const { past, doc, future } = get();
-    if (!future.length) return;
-    set({ doc: future[0], future: future.slice(1), past: [...past, doc], coalesce: null });
+    const { past, doc, future, ui } = get();
+    const e = future[0];
+    if (!e) return;
+    if (e.kind === 'doc') {
+      set({ doc: e.doc, future: future.slice(1), past: [...past, { kind: 'doc', doc }], coalesce: null });
+    } else {
+      const back = swapRegions(e);
+      set({ future: future.slice(1), past: [...past, back], coalesce: null, ui: { ...ui, regionVersion: ui.regionVersion + 1, status: '파트 지정 다시 실행' } });
+    }
   },
   addStep: (s) => {
     const { ui } = get();
@@ -138,6 +184,15 @@ export const useStore = create<Store>((set, get) => ({
   setUi: (p) => set((s) => ({ ui: { ...s.ui, ...p } })),
   pushRecentColor: (c) => set((s) => ({ ui: { ...s.ui, recentColors: [c, ...s.ui.recentColors.filter((x) => x !== c)].slice(0, 12) } })),
   bumpRegions: () => set((s) => ({ ui: { ...s.ui, regionVersion: s.ui.regionVersion + 1 } })),
+  commitRegionEdit: (e) => {
+    if (!e.before.size) return;
+    set((s) => ({
+      past: trimHistory([...s.past, { kind: 'regions', masks: e.before }]),
+      future: [],
+      coalesce: null,
+      ui: { ...s.ui, regionVersion: s.ui.regionVersion + 1 },
+    }));
+  },
 }));
 
 export const selectedStep = (s: Store) => s.doc.steps.find((x) => x.id === s.ui.selectedStepId) ?? null;

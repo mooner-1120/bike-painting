@@ -10,6 +10,7 @@ import { scene } from '../app/scene';
 import { compose, imageDataCanvas } from '../io/compose';
 import { openWorkSheet } from '../io/workSheet';
 import { uid } from '../state/uid';
+import { runAutoDetect } from '../app/autoDetectRunner';
 
 export function TopBar() {
   const name = useStore((s) => s.doc.name);
@@ -54,8 +55,8 @@ export function TopBar() {
         }}
       >작업지시서</button>
       <span className="spacer" />
-      <button disabled={!canUndo} onClick={() => st().undo()} title="실행 취소 (Ctrl+Z)">↶</button>
-      <button disabled={!canRedo} onClick={() => st().redo()} title="다시 실행 (Ctrl+Shift+Z)">↷</button>
+      <button disabled={!canUndo} onClick={() => st().undo()} title="되돌리기 (Ctrl+Z / ⌘Z) — 공정·색·파트 지정 모두">↶ 되돌리기</button>
+      <button disabled={!canRedo} onClick={() => st().redo()} title="다시 실행 (Ctrl+Shift+Z 또는 Ctrl+Y)">↷ 다시 실행</button>
       {dialog && <NewProjectDialog onClose={() => setDialog(false)} />}
     </header>
   );
@@ -142,6 +143,8 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
       st().setUi({ tool: 'region', activePart: 'top_tube', hiddenParts: [], showLineArt: true, status: auto ? `SVG에서 파트 ${auto}개 자동 매핑됨` : '파트를 선택하고 이미지를 클릭해 영역을 지정하세요' });
       st().bumpRegions();
       onClose();
+      // SVG 자동 매핑이 없으면 바로 자동 튜브 맞추기
+      if (!auto) runAutoDetect({ confirmReplace: false });
     } catch (e: any) {
       setBusy('');
       alert('파일을 열 수 없습니다: ' + (e?.message ?? e));

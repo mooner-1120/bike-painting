@@ -5,8 +5,8 @@ import { setAssetReadyHandler } from '../app/assets';
 import { scene } from '../app/scene';
 import { compose, imageDataCanvas } from '../io/compose';
 import { axisPoint, projectToAxis } from '../engine/compile';
-import { invalidateAxis, regionState } from '../state/regions';
-import { floodRegion, growIntoLines, magicWand, paintCircle, refineWand, tubeFromLine } from '../sources/region/regionFill';
+import { RegionEdit, regionState } from '../state/regions';
+import { circleHasAny, floodRegion, growIntoLines, magicWand, paintCircle, refineWand, tubeFromLine } from '../sources/region/regionFill';
 import { rgbToHex } from '../engine/color';
 import type { Step, Vec2 } from '../types';
 import { partName } from '../types';
@@ -46,6 +46,7 @@ export function CanvasView() {
   const scaleClicks = useRef<Vec2[]>([]);
   const lineClicks = useRef<Vec2[]>([]);
   const brushTrail = useRef<Vec2[]>([]);
+  const brushEdit = useRef<RegionEdit | null>(null);
   const [assetTick, setAssetTick] = useState(0);
   const [cursor, setCursor] = useState('default');
 
@@ -359,6 +360,8 @@ export function CanvasView() {
       }
       case 'regionBrush':
       case 'regionErase':
+        if (!regionState.data) return;
+        brushEdit.current = new RegionEdit(regionState.data);
         brushTrail.current = [w];
         regionPaint(w);
         drag.current = { kind: 'regionBrush', sx: 0, sy: 0, ox: 0, oy: 0 };
@@ -418,43 +421,53 @@ export function CanvasView() {
     applyRegion(region, subtract, false);
   }
 
-  /** 영역을 활성 파트에 추가/제거. overwrite=true 면 다른 파트 영역도 가져옴 */
+  /** 영역을 활성 파트에 추가/제거. overwrite=true 면 다른 파트 영역도 가져옴 (되돌리기 가능) */
   function applyRegion(region: Uint8Array, subtract: boolean, overwrite: boolean) {
     const st = useStore.getState();
     const rd = regionState.data;
     if (!rd) return;
     const id = st.ui.activePart;
-    const prev = rd.masks.get(id);
-    const next = prev ? prev.slice() : new Uint8Array(rd.width * rd.height);
-    // 이미 다른 파트에 지정된 픽셀은 건드리지 않음 (덮어쓰려면 브러시 사용)
-    const others = Array.from(rd.masks.entries()).filter(([oid]) => oid !== id).map(([, m]) => m);
+    const edit = new RegionEdit(rd);
+    const next = edit.writable(id);
+    // 기본: 이미 다른 파트에 지정된 픽셀은 건드리지 않음
+    const otherIds = Array.from(rd.masks.keys()).filter((oid) => oid !== id);
     let count = 0;
     for (let i = 0; i < next.length; i++) {
       if (!region[i]) continue;
       if (subtract) { if (next[i]) { next[i] = 0; count++; } continue; }
       let taken = false;
-      for (const m of others) if (m[i]) { if (overwrite) m[i] = 0; else { taken = true; break; } }
+      for (const oid of otherIds) {
+        if (!rd.masks.get(oid)![i]) continue;
+        if (overwrite) edit.writable(oid)[i] = 0;
+        else { taken = true; break; }
+      }
       if (taken || next[i]) continue;
       next[i] = 255;
       count++;
     }
-    if (prev) invalidateAxis(prev);
-    if (overwrite) others.forEach((m) => invalidateAxis(m));
-    rd.masks.set(id, next);
     st.setUi({ status: `${partName(id)}: ${subtract ? '-' : '+'}${count.toLocaleString()} px` });
-    st.bumpRegions();
+    st.commitRegionEdit(edit);
   }
 
   function regionPaint(w: Vec2) {
     const st = useStore.getState();
     const rd = regionState.data;
-    if (!rd) return;
+    const edit = brushEdit.current;
+    if (!rd || !edit) return;
     const id = st.ui.activePart;
-    let m = rd.masks.get(id);
-    if (!m) { m = new Uint8Array(rd.width * rd.height); rd.masks.set(id, m); }
+    const r = st.ui.brushSize;
     const erase = st.ui.tool === 'regionErase';
-    paintCircle(m, rd.width, rd.height, w.x, w.y, st.ui.brushSize, erase ? 0 : 255);
-    if (!erase) rd.masks.forEach((o, oid) => { if (oid !== id) paintCircle(o, rd.width, rd.height, w.x, w.y, st.ui.brushSize, 0); });
+    if (erase) {
+      const m = rd.masks.get(id);
+      if (m && circleHasAny(m, rd.width, rd.height, w.x, w.y, r)) paintCircle(edit.writable(id), rd.width, rd.height, w.x, w.y, r, 0);
+      return;
+    }
+    paintCircle(edit.writable(id), rd.width, rd.height, w.x, w.y, r, 255);
+    // 브러시는 다른 파트 영역을 덮어씀 (한 픽셀 = 한 파트)
+    Array.from(rd.masks.keys()).forEach((oid) => {
+      if (oid === id) return;
+      if (circleHasAny(rd.masks.get(oid)!, rd.width, rd.height, w.x, w.y, r)) paintCircle(edit.writable(oid), rd.width, rd.height, w.x, w.y, r, 0);
+    });
   }
 
   function onPointerMove(e: React.PointerEvent) {
@@ -519,10 +532,8 @@ export function CanvasView() {
     drag.current = null;
     if (d?.kind === 'regionBrush') {
       brushTrail.current = [];
-      const rd = regionState.data;
-      const st = useStore.getState();
-      if (rd) rd.masks.forEach((m) => invalidateAxis(m));
-      st.bumpRegions();
+      if (brushEdit.current) useStore.getState().commitRegionEdit(brushEdit.current);
+      brushEdit.current = null;
     }
   }
 

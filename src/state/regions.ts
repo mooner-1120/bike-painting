@@ -38,6 +38,31 @@ export function rebuildLines(data: RegionData, gapClose: number) {
   data.lineArt = art;
 }
 
+/**
+ * 영역 편집 트랜잭션 (copy-on-write).
+ * 저장된 마스크 배열은 절대 직접 수정하지 않고, 처음 손댈 때 복사본으로 바꾼다.
+ * before 에는 원래 배열(없었으면 undefined)이 남아 되돌리기에 쓰인다.
+ */
+export class RegionEdit {
+  before = new Map<string, Uint8Array | undefined>();
+  constructor(public data: RegionData) {}
+  /** 수정 가능한 배열 (첫 접근 시 복사) */
+  writable(id: string): Uint8Array {
+    const { masks, width, height } = this.data;
+    if (!this.before.has(id)) {
+      const cur = masks.get(id);
+      this.before.set(id, cur);
+      masks.set(id, cur ? cur.slice() : new Uint8Array(width * height));
+    }
+    return masks.get(id)!;
+  }
+  remove(id: string) {
+    if (!this.before.has(id)) this.before.set(id, this.data.masks.get(id));
+    this.data.masks.delete(id);
+  }
+  clearAll() { Array.from(this.data.masks.keys()).forEach((id) => this.remove(id)); }
+}
+
 const axisCache = new Map<Uint8Array, ReturnType<typeof estimateAxis>>();
 
 export function invalidateAxis(mask: Uint8Array) { axisCache.delete(mask); }

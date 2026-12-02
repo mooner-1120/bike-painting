@@ -3,8 +3,9 @@ import { PARAM_FIELDS, PRESETS } from '../../sources/parametric/presets';
 import { summarize, type GeometryParams } from '../../sources/parametric/geometry';
 import { Field, Slider } from './controls';
 import { PART_DEFS, partName } from '../../types';
-import { invalidateAxis, rebuildLines, regionState } from '../../state/regions';
+import { RegionEdit, rebuildLines, regionState } from '../../state/regions';
 import { scene } from '../../app/scene';
+import { runAutoDetect } from '../../app/autoDetectRunner';
 
 export function FramePanel() {
   const source = useStore((s) => s.doc.source);
@@ -77,6 +78,13 @@ function RegionEditor() {
       <div className="panel-head"><span>{isPhoto ? '사진 — 파트 지정' : '도면 — 파트 지정'}</span></div>
       {!rd && <div className="hint warn">이미지가 없습니다. 상단 "새로 만들기"에서 파일을 불러오세요.</div>}
       <div className="hint">1) 아래에서 파트를 고르고 2) 캔버스의 해당 튜브를 클릭하세요. Alt+클릭으로 빼기. 곧은 튜브는 "튜브 라인"으로 양 끝을 찍는 것이 가장 깔끔합니다.</div>
+      <div className="auto-box">
+        <button className="primary" disabled={!rd || ui.autoBusy} onClick={() => runAutoDetect({ confirmReplace: true })}>
+          {ui.autoBusy ? '분석 중…' : '🤖 자동 튜브 맞추기'}
+        </button>
+        <Slider label="바퀴 외경 (타이어 포함)" value={ui.wheelDiameterMm} min={400} max={800} step={1} unit="mm" onChange={(v) => st().setUi({ wheelDiameterMm: v })} />
+        <div className="hint">바퀴 두 개가 모두 보이는 측면 사진에서 바퀴를 찾아 프레임 튜브를 자동으로 맞춥니다. 바퀴 외경으로 mm 스케일도 정합니다 (700C ≈ 680, 29er ≈ 750).</div>
+      </div>
       <div className="tool-row">
         {tools.map(([t, l]) => (
           <button key={t} className={ui.tool === t ? 'primary' : ''} onClick={() => st().setUi({ tool: t })}>{l}</button>
@@ -102,7 +110,7 @@ function RegionEditor() {
             <span className="nm">{p.name}</span>
             <span className="cnt">{counts.get(p.id) ? (counts.get(p.id)! / 1000).toFixed(1) + 'k px' : '—'}</span>
             {counts.get(p.id) ? (
-              <button className="icon" title="이 파트 비우기" onClick={(e) => { e.preventDefault(); const m = rd!.masks.get(p.id); if (m) invalidateAxis(m); rd!.masks.delete(p.id); st().bumpRegions(); }}>✕</button>
+              <button className="icon" title="이 파트 비우기" onClick={(e) => { e.preventDefault(); const ed = new RegionEdit(rd!); ed.remove(p.id); st().commitRegionEdit(ed); }}>✕</button>
             ) : null}
           </label>
         ))}
