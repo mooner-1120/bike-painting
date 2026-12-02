@@ -33,6 +33,9 @@ export interface DetectedJoints {
 }
 
 /** 휠 수 있는 튜브 (포크는 forkBend 로 따로) */
+export type NOff = number | [number, number];
+const offPair = (o: NOff | undefined): [number, number] => (o === undefined ? [0, 0] : typeof o === 'number' ? [o, o] : o);
+
 export const BEND_TUBES = ['seat_tube', 'down_tube', 'top_tube', 'seat_stays', 'chain_stays'] as const;
 export type BendTube = (typeof BEND_TUBES)[number];
 
@@ -43,8 +46,11 @@ export interface Skeleton {
   radii: Record<string, [number, number]>;
   /** (이전 형식) 색 경계 보정으로 옮긴 튜브 중심선 이동량 px */
   offsets?: Record<string, Vec2>;
-  /** 색 경계 보정으로 옮긴 중심선 거리 px (각 구간의 법선 방향) — 곡선을 다시 휘어도 유지됨 */
-  noff?: Record<string, number>;
+  /**
+   * 중심선을 옮긴 거리 px (각 구간의 왼쪽 법선 방향) — 곡선을 다시 휘어도 유지됨.
+   * 숫자 = 튜브 전체 같은 값, [시작, 끝] = 끝마다 다름 (한쪽 가장자리만 손으로 옮긴 경우)
+   */
+  noff?: Record<string, NOff>;
   /** r = 세로 반지름(실제 바퀴 크기), rx = 가로 반지름(비스듬히 찍힌 정도) */
   wheels: { c: Vec2; r: number; rx?: number }[];
   facing: 'right' | 'left';
@@ -657,15 +663,15 @@ const median = (v: number[]) => { const x = v.slice().sort((p, q) => p - q); ret
 function segmentsFromDefs(
   lines: TubeDef[], scale: number,
   radiusOf: (key: string) => [number, number],
-  shiftOf: (t: TubeDef) => Vec2,
+  shiftOf: (t: TubeDef, f: number) => Vec2,
 ): { id: string; segs: TubeSegment[] }[] {
   const tubes: { id: string; segs: TubeSegment[] }[] = [];
   for (const t of lines) {
     const r = radiusOf(t.key);
-    const sh = shiftOf(t);
+    const s0 = shiftOf(t, t.f0), s1 = shiftOf(t, t.f1);
     const seg: TubeSegment = {
-      p0: { x: t.P.x * scale + sh.x, y: t.P.y * scale + sh.y },
-      p1: { x: t.Q.x * scale + sh.x, y: t.Q.y * scale + sh.y },
+      p0: { x: t.P.x * scale + s0.x, y: t.P.y * scale + s0.y },
+      p1: { x: t.Q.x * scale + s1.x, y: t.Q.y * scale + s1.y },
       radius0: r[0] + (r[1] - r[0]) * t.f0, radius1: r[0] + (r[1] - r[0]) * t.f1,
     };
     const base = t.key.split('#')[0];
@@ -676,12 +682,20 @@ function segmentsFromDefs(
   return tubes;
 }
 
+/** 법선 방향 중심 이동 (f 위치에서 [시작,끝] 보간) */
+function normalShift(t: TubeDef, off: NOff | undefined, f: number): Vec2 {
+  const [o0, o1] = offPair(off);
+  const o = o0 + (o1 - o0) * f;
+  const { nx, ny } = leftNormal(t.P, t.Q);
+  return { x: nx * o, y: ny * o };
+}
+
 /** 관절점 → 최종 튜브 (반지름·중심 보정 추정, 원본 해상도) */
-function buildResult(wk: Work, j: DetectedJoints, pxPerMm: number, fixedRadii?: Record<string, [number, number]>, fixedNoff?: Record<string, number>, legacyOffsets?: Record<string, Vec2>) {
+function buildResult(wk: Work, j: DetectedJoints, pxPerMm: number, fixedRadii?: Record<string, [number, number]>, fixedNoff?: Record<string, NOff>, legacyOffsets?: Record<string, Vec2>) {
   const inv = 1 / wk.f;
   const up = (p: Vec2): Vec2 => ({ x: p.x * inv, y: p.y * inv });
   const radii: Record<string, [number, number]> = {};
-  const noff: Record<string, number> = {};
+  const noff: Record<string, NOff> = {};
   const lines = tubeLines(j);
   // 색 보정은 유채색 프레임에서만: 검정·흰색·회색은 반사광 때문에 밝기가 크게 변해 배경과 구분이 안 됨
   const fc0 = fixedRadii ? null : frameColor(wk, lines, pxPerMm);
@@ -712,12 +726,10 @@ function buildResult(wk: Work, j: DetectedJoints, pxPerMm: number, fixedRadii?: 
     radii[key] = [r0 * inv * 1.06, r1 * inv * 1.06];
     noff[key] = off * inv;
   }
-  const tubes = segmentsFromDefs(lines, inv, (k) => radii[k] ?? [10, 10], (t) => {
+  const tubes = segmentsFromDefs(lines, inv, (k) => radii[k] ?? [10, 10], (t, f) => {
     const lo = legacyOffsets?.[t.key];
     if (lo && fixedNoff?.[t.key] === undefined) return lo;
-    const { nx, ny } = leftNormal(t.P, t.Q);
-    const o = noff[t.key] ?? 0;
-    return { x: nx * o, y: ny * o };
+    return normalShift(t, noff[t.key], f);
   });
   const dt = Math.max(radii['down_tube'][0], radii['seat_tube'][0]);
   const bbR = fixedRadii?.['bb_shell']?.[0] ?? Math.max(dt * 1.1, 21 * pxPerMm * inv);
@@ -810,18 +822,65 @@ export function snapSkeleton(wk: Work, sk: Skeleton, wheelDiameterMm: number, op
 
 /** 골격 → 튜브 (반지름 그대로, 작업 이미지 없이) */
 export function skeletonTubes(sk: Skeleton): { id: string; segs: TubeSegment[] }[] {
-  const tubes = segmentsFromDefs(tubeLines(sk.joints), 1, (k) => sk.radii[k] ?? [10, 10], (t) => {
-    if (sk.noff) {
-      const { nx, ny } = leftNormal(t.P, t.Q);
-      const o = sk.noff[t.key] ?? 0;
-      return { x: nx * o, y: ny * o };
-    }
+  const tubes = segmentsFromDefs(tubeLines(sk.joints), 1, (k) => sk.radii[k] ?? [10, 10], (t, f) => {
+    if (sk.noff) return normalShift(t, sk.noff[t.key], f);
     return sk.offsets?.[t.key] ?? { x: 0, y: 0 };
   });
   const bbR = sk.radii['bb_shell']?.[0] ?? 20;
   tubes.push({ id: 'bb_shell', segs: [{ p0: { x: sk.joints.bb.x - 1, y: sk.joints.bb.y }, p1: { x: sk.joints.bb.x + 1, y: sk.joints.bb.y }, radius0: bbR, radius1: bbR }] });
   return tubes;
 }
+
+/** 가장자리 손잡이를 둘 위치 (튜브 안 비율) */
+export const EDGE_F: [number, number] = [0.2, 0.8];
+
+/** 골격 튜브(key)의 f 위치 정보: 중심선 점, 왼쪽 법선, 반지름, 중심 이동 (원본 해상도 px) */
+export function tubeFrame(sk: Skeleton, key: string, f: number): { pt: Vec2; nx: number; ny: number; r: number; o: number } | null {
+  const defs = tubeLines(sk.joints).filter((t) => t.key === key);
+  if (!defs.length) return null;
+  const d = defs.find((t) => f >= t.f0 && f <= t.f1) ?? defs[defs.length - 1];
+  const u = (f - d.f0) / (d.f1 - d.f0 || 1);
+  const { nx, ny } = leftNormal(d.P, d.Q);
+  const r = sk.radii[key] ?? [10, 10];
+  const [o0, o1] = sk.noff ? offPair(sk.noff[key]) : [0, 0];
+  return { pt: { x: d.P.x + (d.Q.x - d.P.x) * u, y: d.P.y + (d.Q.y - d.P.y) * u }, nx, ny, r: r[0] + (r[1] - r[0]) * f, o: o0 + (o1 - o0) * f };
+}
+
+/** 가장자리 손잡이 위치: side +1 = 왼쪽 법선 쪽, -1 = 반대쪽 */
+export function edgePoint(sk: Skeleton, key: string, f: number, side: 1 | -1): Vec2 | null {
+  const fr = tubeFrame(sk, key, f);
+  if (!fr) return null;
+  const d = fr.o + side * fr.r;
+  return { x: fr.pt.x + fr.nx * d, y: fr.pt.y + fr.ny * d };
+}
+
+/**
+ * 한쪽 가장자리만 옮기기 (반대쪽 가장자리와 다른 끝은 그대로).
+ * f 위치의 가장자리를 마우스 위치로 → 그 위치의 반지름·중심 이동을 다시 계산하고,
+ * 두 손잡이 위치(EDGE_F) 값으로 튜브 시작·끝 값을 선형으로 다시 정한다.
+ */
+export function setTubeEdge(sk: Skeleton, key: string, f: number, side: 1 | -1, w: Vec2): void {
+  const at = (ff: number) => tubeFrame(sk, key, ff)!;
+  const [fa, fb] = EDGE_F;
+  const A = at(fa), B = at(fb);
+  if (!A || !B) return;
+  const cur = f === fa ? A : B;
+  const dMouse = (w.x - cur.pt.x) * cur.nx + (w.y - cur.pt.y) * cur.ny;
+  const other = cur.o - side * cur.r; // 반대쪽 가장자리 (고정)
+  let rNew = Math.abs(dMouse - other) / 2;
+  rNew = Math.max(1, rNew);
+  const oNew = (dMouse + other) / 2;
+  const vals = { ra: A.r, rb: B.r, oa: A.o, ob: B.o };
+  if (f === fa) { vals.ra = rNew; vals.oa = oNew; } else { vals.rb = rNew; vals.ob = oNew; }
+  const k = (fb - fa);
+  const lin = (va: number, vb: number): [number, number] => [va - ((vb - va) * fa) / k, vb + ((vb - va) * (1 - fb)) / k];
+  const [r0, r1] = lin(vals.ra, vals.rb);
+  sk.radii = { ...sk.radii, [key]: [Math.max(1, r0), Math.max(1, r1)] };
+  sk.noff = { ...(sk.noff ?? {}), [key]: lin(vals.oa, vals.ob) };
+}
+
+/** 가장자리를 손볼 수 있는 튜브(key) */
+export const EDGE_KEYS = ['top_tube', 'down_tube', 'seat_tube', 'head_tube', 'seat_stays', 'chain_stays', 'fork_blades', 'fork_blades#2'];
 
 export type { Work, PKey };
 export { prepare };

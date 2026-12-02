@@ -5,7 +5,7 @@ import { setAssetReadyHandler } from '../app/assets';
 import { scene } from '../app/scene';
 import { getSourceLayers } from '../app/sourceLayers';
 import { applySkeleton } from '../app/autoDetectRunner';
-import { BEND_TUBES, baseLine, bendMid, skeletonTubes, type BendTube, type PKey, type Skeleton } from '../sources/region/autoDetect';
+import { BEND_TUBES, EDGE_F, EDGE_KEYS, baseLine, bendMid, edgePoint, setTubeEdge, skeletonTubes, tubeFrame, type BendTube, type PKey, type Skeleton } from '../sources/region/autoDetect';
 import { compose, imageDataCanvas } from '../io/compose';
 import { axisPoint, projectToAxis } from '../engine/compile';
 import { RegionEdit, regionState } from '../state/regions';
@@ -248,7 +248,30 @@ export function CanvasView() {
       ctx.setLineDash([]);
       ctx.font = `bold ${12 / v.zoom}px sans-serif`;
       ctx.textBaseline = 'bottom';
-      for (const h of jointHandles(sk)) {
+      // 선택한 튜브: 노란 윤곽 + 가장자리 손잡이 사이 선
+      if (st.ui.selTube) {
+        const sel = st.ui.selTube;
+        ctx.strokeStyle = '#ffd43d'; ctx.lineWidth = 2.5 / v.zoom;
+        for (const f of EDGE_F) {
+          const a = edgePoint(sk, sel, f, 1), b = edgePoint(sk, sel, f, -1);
+          if (a && b) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+        }
+        for (const side of [1, -1] as const) {
+          ctx.beginPath();
+          for (let i = 0; i <= 20; i++) {
+            const pt = edgePoint(sk, sel, i / 20, side);
+            if (pt) (i ? ctx.lineTo(pt.x, pt.y) : ctx.moveTo(pt.x, pt.y));
+          }
+          ctx.stroke();
+        }
+      }
+      for (const h of jointHandles(sk, st.ui.selTube)) {
+        if (h.key.startsWith('edge:')) {
+          const r = 5 / v.zoom;
+          ctx.fillStyle = '#ffd43d'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5 / v.zoom;
+          ctx.fillRect(h.p.x - r, h.p.y - r, 2 * r, 2 * r); ctx.strokeRect(h.p.x - r, h.p.y - r, 2 * r, 2 * r);
+          continue;
+        }
         const big = h.key in JOINT_LABEL;
         if (h.key.startsWith('bend:')) { handle(h.p, '#ffffff', 5); continue; }
         handle(h.p, big ? '#ff8c28' : '#3dd6ff', big ? 8 : 6);
@@ -333,8 +356,12 @@ export function CanvasView() {
     if (st.ui.tool === 'joints') {
       const sk = regionState.data?.skeleton;
       if (sk && !st.ui.autoBusy) {
-        const hit = jointHandles(sk).reverse().find((h) => hitHandle(w, h.p, 12));
+        const hit = jointHandles(sk, st.ui.selTube).reverse().find((h) => hitHandle(w, h.p, h.key.startsWith('edge:') ? 9 : 12));
         if (hit) { jointDrag.current = { key: hit.key, sk: structuredClone(sk) }; drag.current = { kind: 'joint', sx: 0, sy: 0, ox: 0, oy: 0 }; return; }
+        // 튜브 몸통 클릭 → 그 튜브 선택 (양쪽 가장자리 손잡이 표시)
+        const picked = pickTube(sk, w);
+        if (picked !== st.ui.selTube) st.setUi({ selTube: picked, status: picked ? `${partName(picked.split('#')[0])}: 노란 점을 끌어 한쪽 가장자리만 조절` : '' });
+        if (picked) { draw(); return; }
       }
       drag.current = { kind: 'pan', sx: e.clientX, sy: e.clientY, ox: v.ox, oy: v.oy };
       return;
@@ -581,6 +608,7 @@ export function CanvasView() {
       // 접합 위치·휨은 사람이 정한 값 그대로 (자동 맞춤이 되돌리지 않도록 snap 끔)
       const junction = !(key in JOINT_LABEL);
       const st = useStore.getState();
+      if (key.startsWith('edge:')) { applySkeleton(sk, { snap: false, pinned: [], keepRadii: true }); return; }
       applySkeleton(sk, { snap: st.ui.jointSnap && !junction, pinned: junction ? [] : [key as PKey] });
       return;
     }
@@ -637,17 +665,17 @@ const TOOL_HINT: Record<string, string> = {
   fade: '페이드: 시작점(도료 없음)에서 끝점(완전 도장)으로 드래그',
   decal: '데칼: 드래그해서 튜브 위 위치 이동',
   region: '영역 채우기: 클릭 = 추가 · Alt+클릭 = 빼기',
-  joints: '관절점 보정: 주황 점(BB·시트튜브 끝·헤드 위/아래·축)·파란 점(접합 위치)을 끌어 맞추고, 튜브 가운데 흰 점을 옆으로 끌면 튜브가 휩니다',
+  joints: '관절점 보정: 주황·파란 점을 끌어 위치를, 흰 점으로 휨을 맞추세요. 튜브를 클릭하면 노란 점으로 한쪽 가장자리만 조절',
   regionLine: '튜브 라인: 튜브 중심선의 양 끝을 차례로 클릭 (폭 자동 추정)',
   regionBrush: '파트 브러시: 드래그해서 영역 추가 (다른 파트 영역도 덮어씀)',
   regionErase: '파트 지우개: 드래그해서 영역 제거',
   scale: '스케일: 길이를 아는 두 점을 클릭',
 };
 
-type JointHandle = PKey | 'ssJoin' | 'ttJoin' | `bend:${BendTube}`;
+type JointHandle = PKey | 'ssJoin' | 'ttJoin' | `bend:${BendTube}` | `edge:${string}`;
 const JOINT_LABEL: Record<PKey, string> = { rearAxle: '뒤 축', frontAxle: '앞 축', bb: 'BB', seatTop: '시트튜브 끝', headTop: '헤드 위', headBottom: '헤드 아래' };
 
-function jointHandles(sk: Skeleton): { key: JointHandle; p: Vec2; label: string }[] {
+function jointHandles(sk: Skeleton, selTube: string | null = null): { key: JointHandle; p: Vec2; label: string }[] {
   const j = sk.joints;
   const on = (t: number) => ({ x: j.seatTop.x + (j.bb.x - j.seatTop.x) * t, y: j.seatTop.y + (j.bb.y - j.seatTop.y) * t });
   return [
@@ -659,11 +687,34 @@ function jointHandles(sk: Skeleton): { key: JointHandle; p: Vec2; label: string 
     ...(Object.keys(JOINT_LABEL) as PKey[]).map((k) => ({ key: k as JointHandle, p: j[k], label: JOINT_LABEL[k] })),
     { key: 'ssJoin', p: on(j.ssJoin), label: '스테이 접합' },
     { key: 'ttJoin', p: on(j.ttJoin), label: '탑튜브 접합' },
+    // 선택한 튜브의 가장자리 손잡이 (맨 위 = 가장 먼저 잡힘)
+    ...(selTube ? EDGE_F.flatMap((f, fi) => ([1, -1] as const).map((side) => ({ key: `edge:${selTube}:${fi}:${side}` as JointHandle, p: edgePoint(sk, selTube, f, side)!, label: '' }))).filter((h) => h.p) : []),
   ];
+}
+
+/** 클릭한 위치의 튜브(key) — 가장자리를 손볼 대상 */
+function pickTube(sk: Skeleton, w: Vec2): string | null {
+  let best: string | null = null, bd = Infinity;
+  for (const key of EDGE_KEYS) {
+    for (let i = 0; i <= 24; i++) {
+      const f = i / 24;
+      const fr = tubeFrame(sk, key, f);
+      if (!fr) break;
+      const c = { x: fr.pt.x + fr.nx * fr.o, y: fr.pt.y + fr.ny * fr.o };
+      const d = Math.hypot(w.x - c.x, w.y - c.y) - fr.r;
+      if (d < bd) { bd = d; best = key; }
+    }
+  }
+  return bd < 8 ? best : null;
 }
 
 function moveJoint(sk: Skeleton, key: JointHandle, w: Vec2) {
   const j = sk.joints;
+  if (key.startsWith('edge:')) {
+    const [, tube, fi, side] = key.split(':');
+    setTubeEdge(sk, tube, EDGE_F[+fi], +side as 1 | -1, w);
+    return;
+  }
   if (key.startsWith('bend:')) {
     // 휨: 튜브 양 끝 직선에서 끈 점까지의 수직 거리 / 길이
     const id = key.slice(5) as BendTube;

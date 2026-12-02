@@ -117,3 +117,27 @@ describe('체인링으로 BB 잡기', () => {
     expect(dist(r.skeleton.joints.bb, s.truth.bb)).toBeLessThan(s.wheelbase * 0.01);
   }, 30000);
 });
+
+import { EDGE_F, edgePoint, setTubeEdge, skeletonTubes } from '../src/sources/region/autoDetect';
+describe('튜브 가장자리 한쪽만 조절', () => {
+  it('끈 가장자리만 움직이고 반대쪽·다른 끝은 그대로', () => {
+    const { input } = synthPhoto('road');
+    const r = detectFrame(input);
+    if (!r.ok) throw new Error('detect failed');
+    const sk = structuredClone(r.skeleton);
+    const [fa, fb] = EDGE_F;
+    const L0 = edgePoint(sk, 'head_tube', fa, 1)!, R0 = edgePoint(sk, 'head_tube', fa, -1)!;
+    const L1 = edgePoint(sk, 'head_tube', fb, 1)!, R1 = edgePoint(sk, 'head_tube', fb, -1)!;
+    // 왼쪽 가장자리(앞쪽 손잡이)를 바깥으로 6px
+    const dx = L0.x - R0.x, dy = L0.y - R0.y, l = Math.hypot(dx, dy);
+    const target = { x: L0.x + (dx / l) * 6, y: L0.y + (dy / l) * 6 };
+    setTubeEdge(sk, 'head_tube', fa, 1, target);
+    expect(dist(edgePoint(sk, 'head_tube', fa, 1)!, target)).toBeLessThan(0.01);
+    expect(dist(edgePoint(sk, 'head_tube', fa, -1)!, R0)).toBeLessThan(0.01);
+    expect(dist(edgePoint(sk, 'head_tube', fb, 1)!, L1)).toBeLessThan(0.01);
+    expect(dist(edgePoint(sk, 'head_tube', fb, -1)!, R1)).toBeLessThan(0.01);
+    // 그려지는 튜브도 바뀜 (중심이 왼쪽으로 3px 이동 효과)
+    const ht = skeletonTubes(sk).find((t) => t.id === 'head_tube')!.segs[0];
+    expect(ht.radius0).toBeGreaterThan(r.skeleton.radii['head_tube'][0]);
+  }, 30000);
+});

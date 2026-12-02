@@ -13,3 +13,5 @@ import { PRESETS } from './sources/parametric/presets';
 (window as any).__presets = PRESETS;
 import { regionState } from './state/regions';
 (window as any).__regions = regionState;
+import * as autoDetect from './sources/region/autoDetect';
+(window as any).__auto = autoDetect;

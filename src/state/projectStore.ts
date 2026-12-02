@@ -38,6 +38,7 @@ export interface UiState {
   wheelDiameterMm: number;      // 자동 맞추기: 바퀴 외경(타이어 포함)
   autoBusy: boolean;
   jointSnap: boolean;
+  selTube: string | null;       // 관절점 보정: 가장자리를 손볼 튜브
   photoClean: number;           // 사진: 원래 데칼·로고 지우기 강도 0~1           // 관절점을 놓으면 경계에 자동 맞춤
   sourceBg: 'original' | 'noWheels' | 'frameOnly'; // 사진/도면 배경: 원본 / 휠 지우기 / 프레임만           // 마술봉 최대 반경 px
   gapClose: number;             // 도면 틈 메우기 px
@@ -117,7 +118,7 @@ export const useStore = create<Store>((set, get) => ({
   ui: {
     selectedStepId: null, hoverPart: null, activePart: 'top_tube', tool: 'pan', upTo: null,
     compare: false, comparePos: 0.5, background: 'studio', showWheels: true, showLineArt: true,
-    showTape: true, edgeShadow: true, hiddenParts: [], brushSize: 14, wandTol: 0.08, wandRadius: 320, wheelDiameterMm: 680, autoBusy: false, jointSnap: true, photoClean: 0.8, sourceBg: 'original', gapClose: 2,
+    showTape: true, edgeShadow: true, hiddenParts: [], brushSize: 14, wandTol: 0.08, wandRadius: 320, wheelDiameterMm: 680, autoBusy: false, jointSnap: true, selTube: null, photoClean: 0.8, sourceBg: 'original', gapClose: 2,
     recentColors: [], regionVersion: 0, status: '', renderMs: 0, renderTick: 0,
   },
 
