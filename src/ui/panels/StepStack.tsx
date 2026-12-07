@@ -87,10 +87,9 @@ export function StepStack() {
           onChange={(e) => {
             const b = scene.bundle;
             if (!e.target.value || !b) return;
-            if (steps.length && !confirm('현재 공정 스택을 프리셋으로 교체할까요? (실행 취소 가능)')) return;
             const ns = buildScheme(e.target.value, { width: b.cf.width, height: b.cf.height, partIds: b.cf.partIds, dia: (p) => tubeDiameter(b.cf, p) });
             st().setDoc((d) => ({ ...d, steps: ns }));
-            st().setUi({ selectedStepId: null, upTo: null });
+            st().setUi({ selectedStepId: null, upTo: null, status: '스킴 프리셋으로 바꿨습니다 (Ctrl+Z로 되돌리기)' });
           }}
         >
           <option value="">프리셋 선택…</option>

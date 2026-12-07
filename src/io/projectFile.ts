@@ -35,17 +35,36 @@ export async function deserialize(f: ProjectFile, gapClose: number): Promise<Doc
   return f.doc;
 }
 
-export function downloadBlob(blob: Blob, name: string) {
+/**
+ * 파일 저장. claude.ai 아티팩트 안에서는 downloads 기능(사용자 확인 후 저장),
+ * 일반 웹에서는 바로 다운로드. 결과를 상태 표시줄용 문구로 돌려준다.
+ */
+export async function saveFile(data: Blob, name: string): Promise<string> {
+  const claude = (window as any).claude;
+  if (claude?.use) {
+    let dl: any = null;
+    try { dl = await claude.use('downloads'); } catch { dl = null; }
+    if (!dl) return '이 화면에서는 파일 저장을 쓸 수 없습니다';
+    try {
+      await dl.save({ filename: name, data });
+      return `${name} 저장됨`;
+    } catch (e: any) {
+      if (e?.code === 'declined') return '저장을 취소했습니다';
+      if (e?.code === 'rate_limited') return '저장 창이 이미 열려 있습니다. 잠시 후 다시 시도하세요';
+      return '파일을 저장하지 못했습니다 (' + (e?.code ?? e) + ')';
+    }
+  }
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  a.href = URL.createObjectURL(data);
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  return `${name} 저장됨`;
 }
 
-export function saveToFile(doc: Doc) {
+export function saveToFile(doc: Doc): Promise<string> {
   const blob = new Blob([JSON.stringify(serialize(doc))], { type: 'application/json' });
-  downloadBlob(blob, (doc.name || 'project').replace(/[\\/:*?"<>|]/g, '_') + '.bikepaint.json');
+  return saveFile(blob, (doc.name || 'project').replace(/[\\/:*?"<>|]/g, '_') + '.bikepaint.json');
 }
 
 const AUTOSAVE_KEY = 'bike-paint-sim:autosave';

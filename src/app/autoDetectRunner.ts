@@ -68,7 +68,8 @@ export function runAutoDetect(opts: { confirmReplace: boolean }): Promise<Detect
   const rd = regionState.data;
   const st = useStore.getState();
   if (!rd || st.ui.autoBusy) return Promise.resolve(null);
-  if (opts.confirmReplace && rd.masks.size && !confirm('지금까지 지정한 파트를 자동 결과로 바꿀까요? (Ctrl+Z로 되돌릴 수 있습니다)')) return Promise.resolve(null);
+  // 교체 확인 창 대신: 결과는 한 번의 Ctrl+Z 로 되돌릴 수 있음 (확인 창이 막힌 환경에서도 동작)
+  void opts.confirmReplace;
   st.setUi({ autoBusy: true, status: '자동 튜브 맞추기 시작…' });
   const id = ++seq;
   const { msg, transfer } = inputOf(rd);

@@ -122,8 +122,9 @@ function RegionEditor() {
             type="number" step={0.01} value={Number(source.scale.toFixed(4))}
             onChange={(e) => { const v = parseFloat(e.target.value); if (v > 0) st().setDoc((d) => (d.source.kind === 'parametric' ? d : { ...d, source: { ...d.source, scale: v, scaleSet: true } }), 'scale'); }}
           />
-          <button className={ui.tool === 'scale' ? 'primary' : ''} onClick={() => st().setUi({ tool: 'scale' })}>📏 두 점 지정</button>
+          <button className={ui.tool === 'scale' ? 'primary' : ''} onClick={() => st().setUi({ tool: 'scale', scalePx: null })}>📏 두 점 지정</button>
         </div>
+        {ui.scalePx && <ScaleInput px={ui.scalePx} />}
       </Field>
       {isPhoto && (
         <Slider label="원래 데칼·로고 지우기" value={ui.photoClean} min={0} max={1} step={0.05} onChange={(v) => st().setUi({ photoClean: v })} />
@@ -205,5 +206,27 @@ function JointTools() {
         <div className="hint">위치는 맞는데 폭만 다를 때 사용하세요. 엔터 또는 칸을 벗어나면 반영됩니다.</div>
       </details>
     </>
+  );
+}
+
+/** 두 점을 찍은 뒤 실제 길이(mm) 입력 */
+function ScaleInput({ px }: { px: number }) {
+  const st = useStore.getState;
+  const apply = (form: HTMLFormElement) => {
+    const mm = parseFloat((form.elements.namedItem('scale-mm') as HTMLInputElement).value);
+    if (!(mm > 0)) return;
+    st().setDoc((d) => (d.source.kind === 'parametric' ? d : { ...d, source: { ...d.source, scale: mm / px, scaleSet: true } }));
+    st().setUi({ scalePx: null, status: `스케일: ${(mm / px).toFixed(3)} mm/px` });
+  };
+  return (
+    <form className="scale-input" onSubmit={(e) => { e.preventDefault(); apply(e.currentTarget); }}>
+      <label htmlFor="scale-mm">두 점 사이 실제 길이 ({Math.round(px)} px)</label>
+      <div className="btn-row">
+        <input id="scale-mm" name="scale-mm" type="number" min={1} step={1} defaultValue={500} autoFocus />
+        <span className="unit">mm</span>
+        <button className="primary" type="submit">적용</button>
+        <button type="button" onClick={() => st().setUi({ scalePx: null })}>취소</button>
+      </div>
+    </form>
   );
 }

@@ -5,10 +5,10 @@ import { PARAM_H, PARAM_W } from '../sources/parametric/buildParts';
 import { buildScheme } from '../data/schemePresets';
 import { importFile, svgPartMasks } from '../sources/region/importImage';
 import { regionState, setRegionImage } from '../state/regions';
-import { deserialize, downloadBlob, saveToFile, type ProjectFile } from '../io/projectFile';
+import { deserialize, saveFile, saveToFile, type ProjectFile } from '../io/projectFile';
 import { scene } from '../app/scene';
 import { compose, imageDataCanvas } from '../io/compose';
-import { openWorkSheet } from '../io/workSheet';
+import { buildWorkSheet, type WorkSheet } from '../io/workSheet';
 import { uid } from '../state/uid';
 import { runAutoDetect } from '../app/autoDetectRunner';
 import { getSourceLayers } from '../app/sourceLayers';
@@ -20,6 +20,7 @@ export function TopBar() {
   const st = useStore.getState;
   const [dialog, setDialog] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [sheet, setSheet] = useState<WorkSheet | null>(null);
   const loadRef = useRef<HTMLInputElement>(null);
 
   async function load(f: File) {
@@ -31,7 +32,7 @@ export function TopBar() {
       st().bumpRegions();
       st().setUi({ status: '프로젝트를 불러왔습니다' });
     } catch (e: any) {
-      alert('불러오기 실패: ' + (e?.message ?? e));
+      st().setUi({ status: '불러오기 실패: ' + (e?.message ?? e) });
     }
   }
 
@@ -40,7 +41,7 @@ export function TopBar() {
       <div className="brand">🚲 도색 시뮬레이터</div>
       <input className="proj-name" value={name} onChange={(e) => st().setDoc((d) => ({ ...d, name: e.target.value }), 'name')} />
       <button onClick={() => setDialog(true)}>새로 만들기</button>
-      <button onClick={() => saveToFile(st().doc)} title="프로젝트 JSON 파일로 저장 (자동 저장은 브라우저에 계속됨)">저장</button>
+      <button onClick={async () => st().setUi({ status: await saveToFile(st().doc) })} title="프로젝트 JSON 파일로 저장 (자동 저장은 브라우저에 계속됨)">저장</button>
       <button onClick={() => loadRef.current?.click()}>불러오기</button>
       <input ref={loadRef} type="file" accept=".json,application/json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) load(f); e.target.value = ''; }} />
       <div className="add-wrap">
@@ -52,14 +53,34 @@ export function TopBar() {
           const b = scene.bundle;
           if (!b) return;
           const src = st().doc.source;
-          openWorkSheet(st().doc, b.cf, scene.after.toDataURL('image/jpeg', 0.85), src.kind === 'parametric' || !!src.scaleSet);
+          setSheet(buildWorkSheet(st().doc, b.cf, scene.after.toDataURL('image/jpeg', 0.85), src.kind === 'parametric' || !!src.scaleSet));
         }}
       >작업지시서</button>
       <span className="spacer" />
       <button disabled={!canUndo} onClick={() => st().undo()} title="되돌리기 (Ctrl+Z / ⌘Z) — 공정·색·파트 지정 모두">↶ 되돌리기</button>
       <button disabled={!canRedo} onClick={() => st().redo()} title="다시 실행 (Ctrl+Shift+Z 또는 Ctrl+Y)">↷ 다시 실행</button>
       {dialog && <NewProjectDialog onClose={() => setDialog(false)} />}
+      {sheet && <WorkSheetModal sheet={sheet} onClose={() => setSheet(null)} />}
     </header>
+  );
+}
+
+/** 작업지시서: 앱 안 창 (새 창·인쇄가 막힌 환경에서도 동작). HTML 파일로 저장해 인쇄할 수 있음 */
+function WorkSheetModal({ sheet, onClose }: { sheet: WorkSheet; onClose: () => void }) {
+  const inArtifact = !!(window as any).claude?.use;
+  return (
+    <div className="modal-back" onClick={onClose}>
+      <div className="modal sheet-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="btn-row">
+          <button className="primary" onClick={async () => useStore.getState().setUi({ status: await saveFile(new Blob([sheet.html], { type: 'text/html' }), sheet.title.replace(/[\\/:*?"<>|]/g, '_') + '.html') })}>HTML 파일로 저장</button>
+          {!inArtifact && <button onClick={() => window.print()}>인쇄 / PDF</button>}
+          <span className="spacer" />
+          <button onClick={onClose}>닫기</button>
+        </div>
+        <style>{sheet.css}</style>
+        <div className="ws" dangerouslySetInnerHTML={{ __html: sheet.body }} />
+      </div>
+    </div>
   );
 }
 
@@ -88,7 +109,7 @@ function ExportMenu({ onClose }: { onClose: () => void }) {
       frame,
       lineArt: layers.lineArt,
     });
-    c.toBlob((blob) => blob && downloadBlob(blob, (s.doc.name || 'bike') + `_${mult}x.png`), 'image/png');
+    c.toBlob(async (blob) => { if (blob) useStore.getState().setUi({ status: await saveFile(blob, (s.doc.name || 'bike') + `_${mult}x.png`) }); }, 'image/png');
     onClose();
   };
   return (
@@ -148,7 +169,7 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
       if (!auto) runAutoDetect({ confirmReplace: false });
     } catch (e: any) {
       setBusy('');
-      alert('파일을 열 수 없습니다: ' + (e?.message ?? e));
+      setBusy('파일을 열 수 없습니다: ' + (e?.message ?? e));
     }
   };
 

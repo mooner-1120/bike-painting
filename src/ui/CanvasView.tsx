@@ -441,12 +441,9 @@ export function CanvasView() {
         if (scaleClicks.current.length === 2) {
           const [a, c] = scaleClicks.current;
           const px = Math.hypot(c.x - a.x, c.y - a.y);
-          const mm = parseFloat(prompt('두 점 사이 실제 길이(mm)를 입력하세요', '500') ?? '');
           scaleClicks.current = [];
-          if (mm > 0 && px > 2 && st.doc.source.kind !== 'parametric') {
-            st.setDoc((d) => (d.source.kind === 'parametric' ? d : { ...d, source: { ...d.source, scale: mm / px, scaleSet: true } }));
-            st.setUi({ status: `스케일: ${(mm / px).toFixed(3)} mm/px`, tool: 'pan' });
-          }
+          // 실제 길이는 패널의 입력칸에서 받음 (입력 창이 막힌 환경에서도 동작)
+          if (px > 2) st.setUi({ scalePx: px, tool: 'pan', status: '왼쪽 패널에 두 점 사이 실제 길이(mm)를 입력하세요' });
         }
         draw();
         return;

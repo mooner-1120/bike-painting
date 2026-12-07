@@ -162,3 +162,30 @@ details[open] { padding-bottom: 8px; }
 .width-row { display: flex; align-items: center; gap: 8px; margin: 2px 0; }
 .width-row span { flex: 1; font-size: 12px; }
 .width-row input { width: 80px; }
+
+/* 작업지시서 창 · 스케일 입력 */
+.sheet-modal { width: min(1000px, 96vw); max-height: 90vh; overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.sheet-modal .ws { border-radius: 6px; }
+.scale-input { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; padding: 8px; border: 1px solid var(--accent); border-radius: var(--radius); }
+.scale-input input { width: 110px; }
+.scale-input label { font-size: 12px; color: var(--dim); }
+
+/* 좁은 화면: 캔버스 → 왼쪽 패널 → 속성 순서로 세로 배치 */
+@media (max-width: 900px) {
+  html, body, #root { height: auto; }
+  .app { height: auto; min-height: 100%; }
+  .topbar { flex-wrap: wrap; padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px)); }
+  .proj-name { width: 100% !important; order: 1; }
+  .main { flex-direction: column; }
+  .canvas-wrap { order: 0; flex: none; height: clamp(300px, 78vw, 62vh); }
+  .left { order: 1; width: 100%; border-right: none; border-bottom: 1px solid var(--line); }
+  .right { order: 2; width: 100%; border-left: none; }
+  .left .scroll, .right .scroll { overflow: visible; }
+  .bottombar { gap: 8px; }
+  .timeline { min-width: 0; flex-basis: 100%; }
+  .timeline input[type='range'] { max-width: none; }
+  .tl-label { min-width: 0; }
+  .modes { grid-template-columns: 1fr; }
+  .modal { max-height: 92vh; overflow: auto; }
+  .status { max-width: 100%; }
+}
