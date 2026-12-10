@@ -43,7 +43,7 @@ function stepDetail(s: Step, cf: CompiledFrame): string {
       }
       if (sh.kind === 'text') {
         const L = len(sh.placement.anchor.part);
-        return `글자/로고 마스크 "${esc(sh.source.data.slice(0, 40))}" · ${partName(sh.placement.anchor.part)} 중심 ${Math.round(sh.placement.anchor.t * L)} mm · 가로 ${sh.placement.widthMm} mm`;
+        return `${sh.source.kind === 'text' ? `글자 마스크 "${esc(sh.source.data.slice(0, 40))}"` : sh.source.kind === 'svg' ? '로고(SVG) 마스크' : '이미지 마스크'} · ${partName(sh.placement.anchor.part)} 중심 ${Math.round(sh.placement.anchor.t * L)} mm · 가로 ${sh.placement.widthMm} mm`;
       }
       if (sh.kind === 'polygon') return `${edge} 자유 형상 (점 ${sh.points.length}개) · 대상 ${parts(s.parts)}`;
       return `${edge} 브러시 영역 · 대상 ${parts(s.parts)}`;

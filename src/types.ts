@@ -63,7 +63,7 @@ export interface DecalPlacement {
 
 export interface DecalSource {
   kind: 'svg' | 'png' | 'text';
-  data: string;          // text 내용 / svg 문자열 / png dataURL
+  data: string;          // text 내용 / svg 문자열 / 이미지(png·jpg·webp) dataURL
   font?: string;
   bold?: boolean;
   italic?: boolean;
@@ -76,7 +76,13 @@ export type MaskShape =
   | { kind: 'stripe'; part: string; t: number; width: number; angle: number; count: number; gap: number }
   | { kind: 'polygon'; points: Vec2[] }
   | { kind: 'brush'; strokes: { points: Vec2[]; radius: number }[] }
-  | { kind: 'text'; source: DecalSource; placement: DecalPlacement };
+  /**
+   * 데칼(글자·SVG·이미지) 모양 마스킹 — 리버스 레터링, 로고 마스킹.
+   * maskMode: alpha = 투명하지 않은 부분, dark = 어두운 부분(흰 바탕 검은 로고), light = 밝은 부분
+   */
+  | { kind: 'text'; source: DecalSource; placement: DecalPlacement; maskMode?: DecalMaskMode };
+
+export type DecalMaskMode = 'alpha' | 'dark' | 'light';
 
 export interface DecalSpec extends DecalPlacement {
   source: DecalSource;

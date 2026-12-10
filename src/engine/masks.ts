@@ -106,11 +106,20 @@ export function rasterizeMask(cf: CompiledFrame, step: MaskStep, resolve: Source
     return out;
   }
 
-  // text / svg 마스크 (리버스 레터링)
+  // 데칼(글자·SVG·이미지) 모양 마스크 (리버스 레터링, 로고 마스킹)
   const img = resolve(sh.source);
   if (!img) return null;
-  mapPlacement(cf, sh.placement, img, (k, _r, _g, _b, a) => {
-    if (flags[cf.part[k]] || sh.placement.anchor.part === cf.partIds[cf.part[k]]) out[k] = Math.max(out[k], a);
+  const mode = sh.source.kind === 'text' ? 'alpha' : sh.maskMode ?? 'alpha';
+  mapPlacement(cf, sh.placement, img, (k, r, g, b, a) => {
+    if (!flags[cf.part[k]] && sh.placement.anchor.part !== cf.partIds[cf.part[k]]) return;
+    let c = a;
+    if (mode !== 'alpha') {
+      // 배경이 있는 이미지: 밝기로 모양을 정함 (가장자리는 부드럽게)
+      const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+      const v = mode === 'dark' ? 1 - lum : lum;
+      c = a * Math.max(0, Math.min(1, (v - 0.35) / 0.3));
+    }
+    if (c > out[k]) out[k] = c;
   });
   return out;
 }

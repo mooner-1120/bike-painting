@@ -4,6 +4,8 @@ import { ColorField } from '../ColorField';
 import { Field, PartMulti, PartSelect, Slider } from './controls';
 import type { DecalPlacement, DecalSource, Finish, Step } from '../../types';
 import { readAsDataURL } from '../../sources/region/importImage';
+import { uid } from '../../state/uid';
+import { decalToMask, maskToDecal } from '../../state/stepFactory';
 
 const FINISHES: { v: Finish; l: string }[] = [
   { v: 'solid', l: '솔리드' }, { v: 'metallic', l: '메탈릭' }, { v: 'pearl', l: '펄' }, { v: 'candy', l: '캔디 (반투명)' },
@@ -148,9 +150,19 @@ export function Inspector() {
           )}
           {step.shape.kind === 'text' && (
             <>
-              <SourceEditor src={step.shape.source} textOnly onChange={(src, key) => up((s) => ({ ...s, shape: { ...s.shape, source: src } }), key)} maskMode />
+              <SourceEditor src={step.shape.source} onChange={(src, key) => up((s) => ({ ...s, shape: { ...s.shape, source: src } }), key)} maskMode />
+              {step.shape.source.kind !== 'text' && (
+                <Field label="마스크로 쓸 부분" hint="투명 배경이 아니면(흰 바탕 로고 등) 어두운 부분 / 밝은 부분을 고르세요.">
+                  <select value={step.shape.maskMode ?? 'alpha'} onChange={(e) => up((s) => ({ ...s, shape: { ...s.shape, maskMode: e.target.value } }))}>
+                    <option value="alpha">투명하지 않은 부분</option>
+                    <option value="dark">어두운 부분</option>
+                    <option value="light">밝은 부분</option>
+                  </select>
+                </Field>
+              )}
               <PlacementEditor pl={step.shape.placement} partIds={partIds} onChange={(pl, key) => up((s) => ({ ...s, parts: [pl.anchor.part], shape: { ...s.shape, placement: pl } }), key)} />
-              <div className="hint">마스크 아래는 이전 색(베이스)이 글자로 남습니다 — 리버스 레터링.</div>
+              <div className="hint">마스크 아래는 이전 색(베이스)이 데칼 모양으로 남습니다 — 리버스 레터링·로고 마스킹.</div>
+              <button onClick={() => convertMaskToDecal(step.id)}>↩ 데칼로 되돌리기</button>
             </>
           )}
         </>
@@ -176,6 +188,7 @@ export function Inspector() {
         <>
           <SourceEditor src={step.decal.source} onChange={(src, key) => up((s) => ({ ...s, decal: { ...s.decal, source: src } }), key)} />
           <PlacementEditor pl={step.decal} partIds={partIds} onChange={(pl, key) => up((s) => ({ ...s, decal: { ...s.decal, ...pl } }), key)} />
+          <button className="primary" onClick={() => convertDecalToMask(step.id)} title="데칼 모양대로 마스킹 → 그 위에 칠한 뒤 마스킹을 떼면 아래 색이 데칼 모양으로 남습니다">▥ 이 데칼을 마스킹으로 사용</button>
           <Field label="클리어 코트와의 순서">
             <select value={step.decal.underClear ? 'under' : 'over'} onChange={(e) => up((s) => ({ ...s, decal: { ...s.decal, underClear: e.target.value === 'under' } }))}>
               <option value="under">클리어 아래 (하이라이트가 데칼 위로 지나감)</option>
@@ -217,7 +230,7 @@ function SourceEditor({ src, onChange, textOnly, maskMode }: { src: DecalSource;
           >
             <option value="text">텍스트</option>
             <option value="svg">SVG 파일</option>
-            <option value="png">PNG (투명 배경)</option>
+            <option value="png">이미지 (PNG·JPG)</option>
           </select>
         </Field>
       )}
@@ -248,7 +261,7 @@ function SourceEditor({ src, onChange, textOnly, maskMode }: { src: DecalSource;
           <Field label="파일 업로드">
             <input
               type="file"
-              accept={src.kind === 'svg' ? '.svg,image/svg+xml' : 'image/png,image/webp'}
+              accept={src.kind === 'svg' ? '.svg,image/svg+xml' : maskMode ? 'image/png,image/jpeg,image/webp' : 'image/png,image/webp'}
               onChange={async (e) => {
                 const f = e.target.files?.[0];
                 if (!f) return;
@@ -291,4 +304,16 @@ function PlacementEditor({ pl, partIds, onChange }: { pl: DecalPlacement; partId
       </div>
     </>
   );
+}
+
+function convertDecalToMask(id: string) {
+  const st = useStore.getState();
+  st.setDoc((d) => ({ ...d, steps: decalToMask(d.steps, id, uid) }));
+  st.setUi({ status: '데칼을 마스킹으로 바꿨습니다. 그 뒤에 도장 스텝을 넣으면 그 아래 색이 데칼 모양으로 남습니다 (Ctrl+Z로 되돌리기)' });
+}
+
+function convertMaskToDecal(id: string) {
+  const st = useStore.getState();
+  st.setDoc((d) => ({ ...d, steps: maskToDecal(d.steps, id) }));
+  st.setUi({ status: '마스킹을 데칼로 되돌렸습니다' });
 }
