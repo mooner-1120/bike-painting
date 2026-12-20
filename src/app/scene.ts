@@ -10,6 +10,8 @@ export const scene: {
   height: number;
   redraw: () => void;
   fit: () => void;
+  /** 현재 화면 확대 배율 (점검용) */
+  getZoom: () => number;
 } = {
   bundle: null,
   after: document.createElement('canvas'),
@@ -19,6 +21,7 @@ export const scene: {
   height: 0,
   redraw: () => {},
   fit: () => {},
+  getZoom: () => 1,
 };
 
 // 디버그/스모크 테스트용

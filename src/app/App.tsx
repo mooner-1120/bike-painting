@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { TopBar } from '../ui/TopBar';
-import { BottomBar } from '../ui/BottomBar';
+import { BottomBar, Timeline, ViewOptions } from '../ui/BottomBar';
+import { useNarrow } from './useNarrow';
 import { CanvasView } from '../ui/CanvasView';
 import { StepStack } from '../ui/panels/StepStack';
 import { FramePanel } from '../ui/panels/FramePanel';
@@ -43,7 +44,13 @@ export function App() {
     return () => { unsub(); clearTimeout(timer); };
   }, [restored]);
 
-  useEffect(() => { if (kind !== 'parametric') setTab('frame'); }, [kind]);
+  useEffect(() => { if (kind !== 'parametric') { setTab('frame'); setMtab('frame'); } }, [kind]);
+
+  // 휴대폰: 스텝을 고르면 속성 탭으로
+  const narrow = useNarrow();
+  const [mtab, setMtab] = useState<'steps' | 'frame' | 'props' | 'view'>('steps');
+  const selectedStepId = useStore((s) => s.ui.selectedStepId);
+  useEffect(() => { if (selectedStepId) setMtab('props'); }, [selectedStepId]);
 
   // 단축키
   useEffect(() => {
@@ -63,6 +70,29 @@ export function App() {
     window.addEventListener('keydown', kd);
     return () => window.removeEventListener('keydown', kd);
   }, []);
+
+  if (narrow) {
+    // 휴대폰: 캔버스+타임라인을 위에 고정, 아래는 탭 하나씩
+    const tabs: [typeof mtab, string][] = [['steps', '공정'], ['frame', '프레임·파트'], ['props', '속성'], ['view', '보기']];
+    return (
+      <div className="app mobile">
+        <TopBar />
+        <div className="m-stage">
+          <CanvasView />
+          <Timeline />
+        </div>
+        <div className="tabs m-tabs">
+          {tabs.map(([k, l]) => <button key={k} className={mtab === k ? 'on' : ''} onClick={() => setMtab(k)}>{l}</button>)}
+        </div>
+        <div className="m-panel">
+          {mtab === 'steps' && <StepStack />}
+          {mtab === 'frame' && <FramePanel />}
+          {mtab === 'props' && <Inspector />}
+          {mtab === 'view' && <div className="panel"><ViewOptions /></div>}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="app">

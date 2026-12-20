@@ -170,22 +170,51 @@ details[open] { padding-bottom: 8px; }
 .scale-input input { width: 110px; }
 .scale-input label { font-size: 12px; color: var(--dim); }
 
-/* 좁은 화면: 캔버스 → 왼쪽 패널 → 속성 순서로 세로 배치 */
-@media (max-width: 900px) {
-  html, body, #root { height: auto; }
-  .app { height: auto; min-height: 100%; }
-  .topbar { flex-wrap: wrap; padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px)); }
-  .proj-name { width: 100% !important; order: 1; }
-  .main { flex-direction: column; }
-  .canvas-wrap { order: 0; flex: none; height: clamp(300px, 78vw, 62vh); }
-  .left { order: 1; width: 100%; border-right: none; border-bottom: 1px solid var(--line); }
-  .right { order: 2; width: 100%; border-left: none; }
-  .left .scroll, .right .scroll { overflow: visible; }
-  .bottombar { gap: 8px; }
-  .timeline { min-width: 0; flex-basis: 100%; }
-  .timeline input[type='range'] { max-width: none; }
-  .tl-label { min-width: 0; }
-  .modes { grid-template-columns: 1fr; }
-  .modal { max-height: 92vh; overflow: auto; }
-  .status { max-width: 100%; }
+/* ───── 휴대폰 레이아웃 (App 이 900px 이하에서 .app.mobile 로 그림) ───── */
+.hud-m { display: none; }
+.app.mobile { height: auto; min-height: 100%; display: block; }
+.app.mobile .topbar { flex-wrap: wrap; padding: 6px max(12px, env(safe-area-inset-right, 0px)) 6px max(12px, env(safe-area-inset-left, 0px)); }
+.app.mobile .proj-name { width: 100% !important; order: 1; }
+/* 캔버스 + 타임라인은 화면 위에 고정: 아래 패널을 스크롤해도 결과가 보임 */
+.m-stage { position: sticky; top: 0; z-index: 10; background: #2a2d33; border-bottom: 1px solid var(--line); box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35); }
+.m-stage .canvas-wrap { flex: none; height: clamp(220px, 64vw, 46vh); }
+.m-stage .timeline { padding: 4px max(10px, env(safe-area-inset-left, 0px)) 6px; min-width: 0; gap: 4px 8px; background: #18191d; flex-wrap: wrap; }
+.m-stage .timeline .label { display: none; }
+.m-stage .timeline input[type='range'] { max-width: none; flex: 1 1 120px; min-width: 120px; order: 1; }
+.m-stage .timeline > button:first-of-type { order: 0; }
+.m-stage .timeline > button:last-of-type { order: 2; }
+.m-stage .tl-label { min-width: 0; flex: 1 1 100%; order: 3; font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.app.mobile .hud-m { display: inline-flex; align-items: center; justify-content: center; }
+.hud-right { margin-left: auto; display: flex; gap: 6px; }
+.canvas-hud .hud-right .mini { margin-left: 0; background: rgba(30, 32, 36, 0.85); }
+.canvas-hud .chip.tool { white-space: normal; max-width: 60%; }
+.app.mobile .canvas-hud .chip { font-size: 11px; line-height: 1.3; max-width: 55%; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.app.mobile .topbar .tb-undo { display: none; }
+.app.mobile .topbar button { min-height: 36px; padding: 4px 10px; font-size: 14px; }
+.app.mobile .brand { font-size: 14px; }
+.hud-status { position: absolute; left: 8px; right: 8px; bottom: 8px; background: rgba(20, 22, 26, 0.85); color: var(--accent2); font-size: 12px; padding: 4px 8px; border-radius: 8px; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-tabs { background: var(--panel); }
+.m-tabs button { padding: 12px 4px; }
+.m-panel { background: var(--panel); min-height: 50vh; padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px)); }
+.m-panel .opts { flex-direction: column; align-items: stretch; }
+.m-panel .opts .status { max-width: 100%; white-space: normal; }
+.app.mobile .modes { grid-template-columns: 1fr; }
+.app.mobile .modal { max-height: 92vh; overflow: auto; }
+
+/* 손가락으로 누르기 좋은 크기 (터치 기기 · 좁은 화면) */
+@media (pointer: coarse), (max-width: 900px) {
+  button { min-height: 40px; }
+  button.mini { min-height: 36px; padding: 4px 10px; }
+  button.icon { min-width: 40px; min-height: 40px; font-size: 16px; }
+  /* 16px 미만이면 아이폰이 입력할 때 화면을 확대함 */
+  input[type='text'], input[type='number'], select { font-size: 16px; min-height: 40px; }
+  input[type='range'] { height: 34px; }
+  input[type='checkbox'], input[type='radio'] { width: 20px; height: 20px; }
+  .chk { min-height: 36px; }
+  .steps li { padding: 6px 4px 6px 8px; }
+  .steps .acts { opacity: 1; }
+  .swatches .sw { width: 30px; height: 30px; }
+  .color-field input[type='color'] { width: 48px; height: 40px; }
+  .assign { min-height: 40px; }
+  .parts li { min-height: 40px; }
 }

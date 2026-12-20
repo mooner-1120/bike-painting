@@ -1,15 +1,24 @@
 import { useStore, type Background } from '../state/projectStore';
 
+/** PC: 화면 아래 막대 (타임라인 + 보기 설정) */
 export function BottomBar() {
-  const steps = useStore((s) => s.doc.steps);
-  const ui = useStore((s) => s.ui);
-  const kind = useStore((s) => s.doc.source.kind);
-  const st = useStore.getState;
-  const n = steps.length;
-  const cur = ui.upTo ?? n;
-  const curStep = cur > 0 ? steps[cur - 1] : null;
   return (
     <footer className="bottombar">
+      <Timeline />
+      <ViewOptions />
+    </footer>
+  );
+}
+
+/** 공정 타임라인: 스텝 i 까지만 보기 */
+export function Timeline() {
+  const steps = useStore((s) => s.doc.steps);
+  const upTo = useStore((s) => s.ui.upTo);
+  const st = useStore.getState;
+  const n = steps.length;
+  const cur = upTo ?? n;
+  const curStep = cur > 0 ? steps[cur - 1] : null;
+  return (
       <div className="timeline">
         <span className="label">공정 타임라인</span>
         <button className="mini" onClick={() => st().setUi({ upTo: Math.max(0, cur - 1) })} disabled={cur <= 0}>◀</button>
@@ -17,9 +26,18 @@ export function BottomBar() {
         <button className="mini" onClick={() => { const v = cur + 1; st().setUi({ upTo: v >= n ? null : v }); }} disabled={cur >= n}>▶</button>
         <span className="tl-label">
           {cur === 0 ? '스텝 0: 작업 전' : `스텝 ${cur}/${n}: ${curStep?.label ?? ''}`}
-          {ui.upTo !== null && <button className="mini" onClick={() => st().setUi({ upTo: null })}>끝까지</button>}
+          {upTo !== null && <button className="mini" onClick={() => st().setUi({ upTo: null })}>끝까지</button>}
         </span>
       </div>
+  );
+}
+
+/** 보기 설정: 비교·테이프·단차·휠/배경 + 상태 */
+export function ViewOptions() {
+  const ui = useStore((s) => s.ui);
+  const kind = useStore((s) => s.doc.source.kind);
+  const st = useStore.getState;
+  return (
       <div className="opts">
         <label className="chk"><input type="checkbox" checked={ui.compare} onChange={(e) => st().setUi({ compare: e.target.checked })} />Before/After</label>
         <label className="chk"><input type="checkbox" checked={ui.showTape} onChange={(e) => st().setUi({ showTape: e.target.checked })} />테이프 표시</label>
@@ -44,6 +62,5 @@ export function BottomBar() {
         <span className="status">{ui.status}</span>
         <span className="perf">{ui.renderMs} ms</span>
       </div>
-    </footer>
   );
 }

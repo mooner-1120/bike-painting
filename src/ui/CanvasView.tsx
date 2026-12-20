@@ -3,6 +3,7 @@ import { useStore } from '../state/projectStore';
 import { getFrame, invalidateAssets } from '../app/renderer';
 import { setAssetReadyHandler } from '../app/assets';
 import { scene } from '../app/scene';
+import { isCoarse } from '../app/useNarrow';
 import { getSourceLayers } from '../app/sourceLayers';
 import { applySkeleton } from '../app/autoDetectRunner';
 import { BEND_TUBES, EDGE_F, EDGE_KEYS, baseLine, bendMid, edgePoint, setTubeEdge, skeletonTubes, tubeFrame, type BendTube, type PKey, type Skeleton } from '../sources/region/autoDetect';
@@ -50,6 +51,10 @@ export function CanvasView() {
   const brushTrail = useRef<Vec2[]>([]);
   const brushEdit = useRef<RegionEdit | null>(null);
   const jointDrag = useRef<{ key: JointHandle; sk: Skeleton } | null>(null);
+  // 터치: 눌린 손가락들과 두 손가락 확대 상태
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ dist: number; mid: Vec2; view: View } | null>(null);
+  const lastPolyAdd = useRef(0);
   const [assetTick, setAssetTick] = useState(0);
   const [cursor, setCursor] = useState('default');
 
@@ -103,6 +108,7 @@ export function CanvasView() {
     ro.observe(el);
     scene.redraw = draw;
     scene.fit = () => { fit(); draw(); };
+    scene.getZoom = () => view.current.zoom;
     const kd = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) { spaceDown.current = true; setCursor('grab'); e.preventDefault(); }
     };
@@ -222,7 +228,9 @@ export function CanvasView() {
       }
     }
     const s = selected();
-    const handle = (p: Vec2, color = '#ff3d7f', r = 7) => {
+    const touchScale = isCoarse() ? 1.6 : 1; // 손가락 입력이면 핸들을 크게
+    const handle = (p: Vec2, color = '#ff3d7f', r0 = 7) => {
+      const r = r0 * touchScale;
       ctx.fillStyle = color; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2 / v.zoom;
       ctx.beginPath(); ctx.arc(p.x, p.y, r / v.zoom, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     };
@@ -267,7 +275,7 @@ export function CanvasView() {
       }
       for (const h of jointHandles(sk, st.ui.selTube)) {
         if (h.key.startsWith('edge:')) {
-          const r = 5 / v.zoom;
+          const r = (5 * touchScale) / v.zoom;
           ctx.fillStyle = '#ffd43d'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5 / v.zoom;
           ctx.fillRect(h.p.x - r, h.p.y - r, 2 * r, 2 * r); ctx.strokeRect(h.p.x - r, h.p.y - r, 2 * r, 2 * r);
           continue;
@@ -337,10 +345,42 @@ export function CanvasView() {
   }
 
   // ───── 입력 ─────
-  function hitHandle(p: Vec2, h: Vec2, r = 10) { return Math.hypot(p.x - h.x, p.y - h.y) * view.current.zoom < r; }
+  function hitHandle(p: Vec2, h: Vec2, r = 10) { return Math.hypot(p.x - h.x, p.y - h.y) * view.current.zoom < r * (isCoarse() ? 2.2 : 1); }
+
+  /** 두 손가락: 시작 */
+  function startPinch() {
+    const [a, b] = Array.from(pointers.current.values());
+    const r = canvasRef.current!.getBoundingClientRect();
+    // 첫 손가락으로 시작한 동작 정리
+    const d = drag.current;
+    if (d?.kind === 'joint') jointDrag.current = null;
+    if (d?.kind === 'regionBrush') onPointerUp();
+    const st = useStore.getState();
+    if (st.ui.tool === 'polygon' && Date.now() - lastPolyAdd.current < 400) {
+      const s0 = selected();
+      if (s0?.type === 'mask' && s0.shape.kind === 'polygon') st.updateStep(s0.id, (x) => (x.type === 'mask' && x.shape.kind === 'polygon' ? { ...x, shape: { ...x.shape, points: x.shape.points.slice(0, -1) } } : x), 'poly');
+    }
+    pinch.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, mid: { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top }, view: { ...view.current } };
+    drag.current = { kind: 'pinch', sx: 0, sy: 0, ox: 0, oy: 0 };
+  }
+
+  function movePinch() {
+    const p0 = pinch.current;
+    if (!p0 || pointers.current.size < 2) return;
+    const [a, b] = Array.from(pointers.current.values());
+    const r = canvasRef.current!.getBoundingClientRect();
+    const mid = { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top };
+    const z = Math.max(0.05, Math.min(20, (p0.view.zoom * Math.hypot(a.x - b.x, a.y - b.y)) / p0.dist));
+    // 처음 두 손가락 가운데에 있던 그림 위치가 지금 가운데에 오도록 (확대 + 이동)
+    const wx = (p0.mid.x - p0.view.ox) / p0.view.zoom, wy = (p0.mid.y - p0.view.oy) / p0.view.zoom;
+    view.current = { zoom: z, ox: mid.x - wx * z, oy: mid.y - wy * z };
+    draw();
+  }
 
   function onPointerDown(e: React.PointerEvent) {
     (e.target as Element).setPointerCapture(e.pointerId);
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size >= 2) { if (pointers.current.size === 2) startPinch(); return; }
     const st = useStore.getState();
     const w = toWorld(e);
     const v = view.current;
@@ -356,7 +396,14 @@ export function CanvasView() {
     if (st.ui.tool === 'joints') {
       const sk = regionState.data?.skeleton;
       if (sk && !st.ui.autoBusy) {
-        const hit = jointHandles(sk, st.ui.selTube).reverse().find((h) => hitHandle(w, h.p, h.key.startsWith('edge:') ? 9 : 12));
+        // 판정 범위 안에서 가장 가까운 점 (손가락은 범위가 넓어 여러 점이 겹치므로 목록 순서로 고르면 엉뚱한 점이 잡힘)
+        let hit: { key: JointHandle; p: Vec2 } | null = null, bestD = Infinity;
+        for (const h of jointHandles(sk, st.ui.selTube)) {
+          if (!hitHandle(w, h.p, h.key.startsWith('edge:') ? 9 : 12)) continue;
+          const bias = h.key.startsWith('edge:') ? -3 : h.key.startsWith('bend:') ? 4 : 0; // 화면 px
+          const d = Math.hypot(w.x - h.p.x, w.y - h.p.y) * view.current.zoom + bias;
+          if (d < bestD) { bestD = d; hit = h; }
+        }
         if (hit) { jointDrag.current = { key: hit.key, sk: structuredClone(sk) }; drag.current = { kind: 'joint', sx: 0, sy: 0, ox: 0, oy: 0 }; return; }
         // 튜브 몸통 클릭 → 그 튜브 선택 (양쪽 가장자리 손잡이 표시)
         const picked = pickTube(sk, w);
@@ -388,6 +435,7 @@ export function CanvasView() {
       case 'polygon':
         if (s?.type === 'mask' && s.shape.kind === 'polygon') {
           st.updateStep(s.id, (x) => (x.type === 'mask' && x.shape.kind === 'polygon' ? { ...x, shape: { ...x.shape, points: [...x.shape.points, w] } } : x), 'poly');
+          lastPolyAdd.current = Date.now();
         }
         return;
       case 'brush':
@@ -538,6 +586,8 @@ export function CanvasView() {
   }
 
   function onPointerMove(e: React.PointerEvent) {
+    if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (drag.current?.kind === 'pinch') { movePinch(); return; }
     const w = toWorld(e);
     mouseWorld.current = w;
     const st = useStore.getState();
@@ -596,6 +646,16 @@ export function CanvasView() {
     if (tool !== 'pan') draw();
   }
 
+  function onPointerEnd(e: React.PointerEvent) {
+    pointers.current.delete(e.pointerId);
+    if (drag.current?.kind === 'pinch') {
+      // 한 손가락만 남아도 이동으로 바뀌지 않게 (그림이 튀지 않도록) 모두 뗄 때까지 끝
+      if (pointers.current.size === 0) { drag.current = null; pinch.current = null; }
+      return;
+    }
+    onPointerUp();
+  }
+
   function onPointerUp() {
     const d = drag.current;
     drag.current = null;
@@ -630,6 +690,8 @@ export function CanvasView() {
     if (st.ui.tool === 'polygon') st.setUi({ tool: 'pan', status: '다각형 완료' });
   }
 
+  const canUndo = useStore((s) => s.past.length > 0);
+  const canRedo = useStore((s) => s.future.length > 0);
   const hoverLabel = ui.hoverPart ? partName(ui.hoverPart) : '';
   void toScreen;
   return (
@@ -639,7 +701,8 @@ export function CanvasView() {
         style={{ cursor }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
+        onPointerUp={onPointerEnd}
+        onPointerCancel={onPointerEnd}
         onPointerLeave={() => { mouseWorld.current = null; if (useStore.getState().ui.hoverPart) useStore.getState().setUi({ hoverPart: null }); }}
         onWheel={onWheel}
         onDoubleClick={onDoubleClick}
@@ -648,15 +711,20 @@ export function CanvasView() {
       <div className="canvas-hud">
         {hoverLabel && <span className="chip">{hoverLabel}</span>}
         {ui.tool !== 'pan' && <span className="chip tool">{TOOL_HINT[ui.tool]}</span>}
-        <button className="mini" onClick={() => { fit(); draw(); }} title="화면 맞춤">⤢ 맞춤</button>
+        <span className="hud-right">
+          <button className="mini hud-m" onClick={() => useStore.getState().undo()} disabled={!canUndo} aria-label="되돌리기">↶</button>
+          <button className="mini hud-m" onClick={() => useStore.getState().redo()} disabled={!canRedo} aria-label="다시 실행">↷</button>
+          <button className="mini" onClick={() => { fit(); draw(); }} title="화면 맞춤">⤢ 맞춤</button>
+        </span>
       </div>
+      {ui.status && <div className="hud-status hud-m">{ui.status}</div>}
     </div>
   );
 }
 
 const TOOL_HINT: Record<string, string> = {
   pan: '',
-  polygon: '다각형: 클릭으로 점 추가 · 더블클릭으로 완료',
+  polygon: '다각형: 클릭(탭)으로 점 추가 · 더블클릭 또는 속성의 "점 찍기 완료"로 끝',
   brush: '브러시 마스크: 드래그해서 칠하기',
   eyedropper: '스포이드: 색을 집을 곳 클릭',
   fade: '페이드: 시작점(도료 없음)에서 끝점(완전 도장)으로 드래그',

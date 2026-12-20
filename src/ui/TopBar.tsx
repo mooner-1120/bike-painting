@@ -57,8 +57,8 @@ export function TopBar() {
         }}
       >작업지시서</button>
       <span className="spacer" />
-      <button disabled={!canUndo} onClick={() => st().undo()} title="되돌리기 (Ctrl+Z / ⌘Z) — 공정·색·파트 지정 모두">↶ 되돌리기</button>
-      <button disabled={!canRedo} onClick={() => st().redo()} title="다시 실행 (Ctrl+Shift+Z 또는 Ctrl+Y)">↷ 다시 실행</button>
+      <button className="tb-undo" disabled={!canUndo} onClick={() => st().undo()} title="되돌리기 (Ctrl+Z / ⌘Z) — 공정·색·파트 지정 모두">↶ 되돌리기</button>
+      <button className="tb-undo" disabled={!canRedo} onClick={() => st().redo()} title="다시 실행 (Ctrl+Shift+Z 또는 Ctrl+Y)">↷ 다시 실행</button>
       {dialog && <NewProjectDialog onClose={() => setDialog(false)} />}
       {sheet && <WorkSheetModal sheet={sheet} onClose={() => setSheet(null)} />}
     </header>
