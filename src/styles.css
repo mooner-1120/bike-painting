@@ -218,3 +218,6 @@ details[open] { padding-bottom: 8px; }
   .assign { min-height: 40px; }
   .parts li { min-height: 40px; }
 }
+
+/* 화면 밖 파일 입력 (display:none 이면 click() 을 무시하는 브라우저 대비) */
+.file-offscreen { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }

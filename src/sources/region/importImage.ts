@@ -1,12 +1,26 @@
 // 이미지/도면 파일 → ImageData (브라우저 전용)
 import { PART_DEFS } from '../../types';
 
-export const MAX_W = 2400;
-export const MAX_H = 1600;
+/**
+ * 작업 해상도 상한. 휴대폰(손가락 입력)은 캔버스 메모리 한도가 작아(아이폰 사파리는 페이지 전체 수백 MB)
+ * 1600x1200 으로 낮춘다. 2400x1600 캔버스 한 장이 약 15MB.
+ */
+const small = () => typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches;
+export const maxSize = () => (small() ? { w: 1600, h: 1200 } : { w: 2400, h: 1600 });
 
 function fitSize(w: number, h: number) {
-  const k = Math.min(MAX_W / w, MAX_H / h, w < 1200 ? 2400 / w : 1);
-  return { w: Math.round(w * Math.min(k, 4)), h: Math.round(h * Math.min(k, 4)) };
+  const M = maxSize();
+  const k = Math.min(M.w / w, M.h / h, w < M.w / 2 ? M.w / w : 1);
+  return { w: Math.max(1, Math.round(w * Math.min(k, 4))), h: Math.max(1, Math.round(h * Math.min(k, 4))) };
+}
+
+/** 다 쓴 캔버스의 메모리를 바로 돌려줌 (아이폰은 GC 를 기다리다 한도를 넘기 쉬움) */
+export function releaseCanvas(c: HTMLCanvasElement) { c.width = 0; c.height = 0; }
+
+function ctx2d(c: HTMLCanvasElement, opts?: CanvasRenderingContext2DSettings) {
+  const ctx = c.getContext('2d', opts);
+  if (!ctx) throw new Error('캔버스를 만들 수 없습니다 (기기 메모리 부족). 다른 탭을 닫거나 더 작은 사진으로 해 보세요');
+  return ctx;
 }
 
 export function readAsDataURL(file: Blob): Promise<string> {
@@ -21,8 +35,9 @@ export function readAsDataURL(file: Blob): Promise<string> {
 export function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((res, rej) => {
     const im = new Image();
+    im.decoding = 'async';
     im.onload = () => res(im);
-    im.onerror = () => rej(new Error('이미지를 불러오지 못했습니다'));
+    im.onerror = () => rej(new Error('이미지를 읽지 못했습니다. HEIC 등 지원하지 않는 형식이면 JPG/PNG 로 바꿔 주세요 (아이폰: 설정 → 카메라 → 포맷 → 높은 호환성)'));
     im.src = src;
   });
 }
@@ -30,10 +45,14 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
 function drawToImageData(src: CanvasImageSource, w: number, h: number, background?: string): ImageData {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
-  const ctx = c.getContext('2d', { willReadFrequently: true })!;
-  if (background) { ctx.fillStyle = background; ctx.fillRect(0, 0, w, h); }
-  ctx.drawImage(src, 0, 0, w, h);
-  return ctx.getImageData(0, 0, w, h);
+  try {
+    const ctx = ctx2d(c, { willReadFrequently: true });
+    if (background) { ctx.fillStyle = background; ctx.fillRect(0, 0, w, h); }
+    ctx.drawImage(src, 0, 0, w, h);
+    return ctx.getImageData(0, 0, w, h);
+  } finally {
+    releaseCanvas(c);
+  }
 }
 
 export interface ImportedImage {
@@ -45,8 +64,12 @@ export interface ImportedImage {
 export function imageDataToDataURL(img: ImageData, type = 'image/png', q?: number): string {
   const c = document.createElement('canvas');
   c.width = img.width; c.height = img.height;
-  c.getContext('2d')!.putImageData(img, 0, 0);
-  return c.toDataURL(type, q);
+  try {
+    ctx2d(c).putImageData(img, 0, 0);
+    return c.toDataURL(type, q);
+  } finally {
+    releaseCanvas(c);
+  }
 }
 
 export async function imageFromDataURL(url: string, w: number, h: number): Promise<ImageData> {
@@ -74,10 +97,17 @@ export async function importFile(file: File, mode: 'drawing' | 'photo'): Promise
   }
   const isSvg = name.endsWith('.svg') || file.type === 'image/svg+xml';
   const svgText = isSvg ? await file.text() : undefined;
-  const url = isSvg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText!) : await readAsDataURL(file);
-  const im = await loadImage(url);
-  const { w, h } = fitSize(im.naturalWidth || 1600, im.naturalHeight || 1000);
-  const image = drawToImageData(im, w, h, mode === 'drawing' ? '#ffffff' : undefined);
+  // 사진은 파일에서 바로 읽음 (수십 MB 짜리 data URL 문자열을 만들지 않음)
+  const objUrl = isSvg ? null : URL.createObjectURL(file);
+  let image: ImageData;
+  try {
+    const im = await loadImage(isSvg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText!) : objUrl!);
+    const { w, h } = fitSize(im.naturalWidth || 1600, im.naturalHeight || 1000);
+    image = drawToImageData(im, w, h, mode === 'drawing' ? '#ffffff' : undefined);
+    im.src = '';
+  } finally {
+    if (objUrl) URL.revokeObjectURL(objUrl);
+  }
   return {
     image,
     dataUrl: mode === 'photo' ? imageDataToDataURL(image, 'image/jpeg', 0.92) : imageDataToDataURL(image),

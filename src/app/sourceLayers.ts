@@ -1,5 +1,6 @@
 // 사진/도면 모드의 바탕 레이어 (원본 / 휠 지우기 / 프레임만). 화면과 PNG 내보내기가 함께 사용
 import { imageDataCanvas } from '../io/compose';
+import { releaseCanvas } from '../sources/region/importImage';
 import { dilate } from '../sources/region/regionFill';
 import { regionState, type RegionData } from '../state/regions';
 import { hash2 } from '../engine/noise';
@@ -33,6 +34,7 @@ export function getSourceLayers(kind: 'parametric' | 'drawing' | 'photo', ui: Pi
     if (art && ui.showLineArt && mode !== 'original') art = filterLineArt(rd, art, mode);
     layers = { photo: null, lineArt: art && ui.showLineArt ? imageDataCanvas(art) : null, note };
   }
+  if (cache) for (const c of [cache.layers.photo, cache.layers.lineArt]) if (c) releaseCanvas(c);
   cache = { key, layers };
   return layers;
 }

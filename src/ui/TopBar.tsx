@@ -3,7 +3,7 @@ import { defaultDoc, useStore } from '../state/projectStore';
 import { PRESETS } from '../sources/parametric/presets';
 import { PARAM_H, PARAM_W } from '../sources/parametric/buildParts';
 import { buildScheme } from '../data/schemePresets';
-import { importFile, svgPartMasks } from '../sources/region/importImage';
+import { importFile, svgPartMasks, releaseCanvas } from '../sources/region/importImage';
 import { regionState, setRegionImage } from '../state/regions';
 import { deserialize, saveFile, saveToFile, type ProjectFile } from '../io/projectFile';
 import { scene } from '../app/scene';
@@ -109,7 +109,7 @@ function ExportMenu({ onClose }: { onClose: () => void }) {
       frame,
       lineArt: layers.lineArt,
     });
-    c.toBlob(async (blob) => { if (blob) useStore.getState().setUi({ status: await saveFile(blob, (s.doc.name || 'bike') + `_${mult}x.png`) }); }, 'image/png');
+    c.toBlob(async (blob) => { releaseCanvas(c); releaseCanvas(frame); if (!blob) { useStore.getState().setUi({ status: 'PNG 를 만들지 못했습니다 (메모리 부족일 수 있어요. 1x 로 해 보세요)' }); return; } useStore.getState().setUi({ status: await saveFile(blob, (s.doc.name || 'bike') + `_${mult}x.png`) }); }, 'image/png');
     onClose();
   };
   return (
@@ -129,7 +129,14 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
   const st = useStore.getState;
   const [busy, setBusy] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
-  const [mode, setMode] = useState<'drawing' | 'photo'>('drawing');
+  // 파일 선택창이 닫힌 뒤 onChange 가 오므로 상태 대신 ref 로 모드를 기억 (렌더 시점과 무관)
+  const modeRef = useRef<'drawing' | 'photo'>('drawing');
+  const pick = (m: 'drawing' | 'photo', accept: string) => {
+    modeRef.current = m;
+    const el = fileRef.current!;
+    el.accept = accept;
+    el.click();
+  };
 
   const newParam = (presetId: string) => {
     const pr = PRESETS.find((p) => p.id === presetId)!;
@@ -145,7 +152,8 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
   };
 
   const onFile = async (f: File) => {
-    setBusy('불러오는 중…');
+    const mode = modeRef.current;
+    setBusy(`불러오는 중… (${f.name || '사진'}, ${(f.size / 1048576).toFixed(1)}MB)`);
     try {
       const imp = await importFile(f, mode);
       const data = setRegionImage(mode, imp.image, imp.dataUrl, st().ui.gapClose);
@@ -168,8 +176,9 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
       // SVG 자동 매핑이 없으면 바로 자동 튜브 맞추기
       if (!auto) runAutoDetect({ confirmReplace: false });
     } catch (e: any) {
-      setBusy('');
-      setBusy('파일을 열 수 없습니다: ' + (e?.message ?? e));
+      const msg = '파일을 열 수 없습니다: ' + (e?.message ?? e);
+      setBusy(msg);
+      st().setUi({ status: msg });
     }
   };
 
@@ -186,15 +195,15 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
           <section>
             <h3>B. 투상도 (측면 도면)</h3>
             <p>SVG / PNG / JPG / PDF 측면 도면. 닫힌 영역을 클릭해 파트로 지정합니다. SVG의 id·class가 파트 이름(top_tube 등)이면 자동 매핑.</p>
-            <button onClick={() => { setMode('drawing'); fileRef.current!.accept = '.svg,.png,.jpg,.jpeg,.pdf,image/*,application/pdf'; fileRef.current!.click(); }}>도면 파일 선택…</button>
+            <button onClick={() => pick('drawing', '.svg,.png,.jpg,.jpeg,.pdf,image/*,application/pdf')}>도면 파일 선택…</button>
           </section>
           <section>
             <h3>C. 실제 사진</h3>
             <p>측면 사진 JPG/PNG. 마술봉(색 유사 영역)과 브러시로 파트를 지정하면 원본 빛·반사를 유지한 채 칠합니다.</p>
-            <button onClick={() => { setMode('photo'); fileRef.current!.accept = 'image/*'; fileRef.current!.click(); }}>사진 파일 선택…</button>
+            <button onClick={() => pick('photo', 'image/*')}>사진 파일 선택…</button>
           </section>
         </div>
-        <input ref={fileRef} type="file" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ''; }} />
+        <input ref={fileRef} type="file" className="file-offscreen" onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ''; }} />
         {busy && <div className="hint">{busy}</div>}
         <div className="btn-row right"><button onClick={onClose}>닫기</button></div>
       </div>

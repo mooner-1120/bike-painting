@@ -3,6 +3,7 @@ import { useStore } from '../state/projectStore';
 import { getFrame, invalidateAssets } from '../app/renderer';
 import { setAssetReadyHandler } from '../app/assets';
 import { scene } from '../app/scene';
+import { releaseCanvas } from '../sources/region/importImage';
 import { isCoarse } from '../app/useNarrow';
 import { getSourceLayers } from '../app/sourceLayers';
 import { applySkeleton } from '../app/autoDetectRunner';
@@ -32,7 +33,8 @@ function partTint(key: string, partIndex: number, color: [number, number, number
     img.data[g] = color[0]; img.data[g + 1] = color[1]; img.data[g + 2] = color[2]; img.data[g + 3] = color[3];
   }
   c = imageDataCanvas(img);
-  if (tintCache.size > 40) tintCache.clear();
+  // 전체 크기 캔버스라 많이 쌓이면 휴대폰 메모리 한도를 넘김: 오래된 것부터 버리고 메모리 반환
+  while (tintCache.size >= 6) { const k0 = tintCache.keys().next().value!; releaseCanvas(tintCache.get(k0)!); tintCache.delete(k0); }
   tintCache.set(ck, c);
   return c;
 }

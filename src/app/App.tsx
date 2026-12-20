@@ -15,6 +15,16 @@ export function App() {
   const [tab, setTab] = useState<'steps' | 'frame'>('steps');
   const [restored, setRestored] = useState(false);
 
+  // 잡히지 않은 오류를 화면 상태줄에 표시 (휴대폰엔 콘솔이 없음)
+  useEffect(() => {
+    const show = (m: unknown) => useStore.getState().setUi({ status: '오류: ' + String((m as any)?.message ?? m ?? '알 수 없음') });
+    const onErr = (e: ErrorEvent) => show(e.error ?? e.message);
+    const onRej = (e: PromiseRejectionEvent) => show(e.reason);
+    window.addEventListener('error', onErr);
+    window.addEventListener('unhandledrejection', onRej);
+    return () => { window.removeEventListener('error', onErr); window.removeEventListener('unhandledrejection', onRej); };
+  }, []);
+
   // 자동 저장 복원
   useEffect(() => {
     (async () => {
