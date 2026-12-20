@@ -221,3 +221,11 @@ details[open] { padding-bottom: 8px; }
 
 /* 화면 밖 파일 입력 (display:none 이면 click() 을 무시하는 브라우저 대비) */
 .file-offscreen { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
+/* 파일 선택 라벨 (버튼 모양) */
+.btn-file {
+  display: inline-flex; align-items: center; background: var(--panel2); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 5px 10px; cursor: pointer; white-space: nowrap; position: relative;
+}
+.btn-file:hover { border-color: #5a616c; background: #383c44; }
+.btn-file.link { display: inline; background: none; border: 0; padding: 0; color: var(--accent); text-decoration: underline; }
+@media (pointer: coarse), (max-width: 900px) { .btn-file:not(.link) { min-height: 40px; } }

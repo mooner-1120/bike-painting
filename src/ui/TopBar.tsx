@@ -128,15 +128,15 @@ function ExportMenu({ onClose }: { onClose: () => void }) {
 function NewProjectDialog({ onClose }: { onClose: () => void }) {
   const st = useStore.getState;
   const [busy, setBusy] = useState('');
-  const fileRef = useRef<HTMLInputElement>(null);
-  // 파일 선택창이 닫힌 뒤 onChange 가 오므로 상태 대신 ref 로 모드를 기억 (렌더 시점과 무관)
-  const modeRef = useRef<'drawing' | 'photo'>('drawing');
-  const pick = (m: 'drawing' | 'photo', accept: string) => {
-    modeRef.current = m;
-    const el = fileRef.current!;
-    el.accept = accept;
-    el.click();
-  };
+  // 파일 입력은 accept 를 JSX 에 고정하고 <label> 로 직접 열기:
+  // iOS(특히 앱 안 웹뷰)는 click() 직전에 바꾼 accept 를 무시해 사진이 흐리게(선택 불가) 보이는 경우가 있음
+  const fileInput = (mode: 'drawing' | 'photo' | 'any', accept: string | undefined, label: string, cls = '') => (
+    <label className={'btn-file ' + cls}>
+      {label}
+      <input type="file" accept={accept} className="file-offscreen"
+        onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) onFile(f, mode === 'drawing' || (mode === 'any' && /\.(svg|pdf)$/i.test(f.name)) ? 'drawing' : 'photo'); }} />
+    </label>
+  );
 
   const newParam = (presetId: string) => {
     const pr = PRESETS.find((p) => p.id === presetId)!;
@@ -151,8 +151,7 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
     onClose();
   };
 
-  const onFile = async (f: File) => {
-    const mode = modeRef.current;
+  const onFile = async (f: File, mode: 'drawing' | 'photo') => {
     setBusy(`불러오는 중… (${f.name || '사진'}, ${(f.size / 1048576).toFixed(1)}MB)`);
     try {
       const imp = await importFile(f, mode);
@@ -195,15 +194,15 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
           <section>
             <h3>B. 투상도 (측면 도면)</h3>
             <p>SVG / PNG / JPG / PDF 측면 도면. 닫힌 영역을 클릭해 파트로 지정합니다. SVG의 id·class가 파트 이름(top_tube 등)이면 자동 매핑.</p>
-            <button onClick={() => pick('drawing', '.svg,.png,.jpg,.jpeg,.pdf,image/*,application/pdf')}>도면 파일 선택…</button>
+            {fileInput('drawing', '.svg,.png,.jpg,.jpeg,.pdf,image/*,application/pdf', '도면 파일 선택…')}
           </section>
           <section>
             <h3>C. 실제 사진</h3>
             <p>측면 사진 JPG/PNG. 마술봉(색 유사 영역)과 브러시로 파트를 지정하면 원본 빛·반사를 유지한 채 칠합니다.</p>
-            <button onClick={() => pick('photo', 'image/*')}>사진 파일 선택…</button>
+            {fileInput('photo', 'image/*,.jpg,.jpeg,.png,.heic,.heif,.webp', '사진 파일 선택…')}
+            <div className="hint small">파일이 흐리게 보여 고를 수 없으면 → {fileInput('any', undefined, '모든 파일에서 고르기', 'link')}</div>
           </section>
         </div>
-        <input ref={fileRef} type="file" className="file-offscreen" onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.target.value = ''; }} />
         {busy && <div className="hint">{busy}</div>}
         <div className="btn-row right"><button onClick={onClose}>닫기</button></div>
       </div>
