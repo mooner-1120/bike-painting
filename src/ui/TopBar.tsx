@@ -13,6 +13,40 @@ import { uid } from '../state/uid';
 import { runAutoDetect } from '../app/autoDetectRunner';
 import { getSourceLayers } from '../app/sourceLayers';
 
+/** 사진·도면 파일로 새 프로젝트 시작 (실패 시 throw) */
+async function openSourceFile(f: File, mode: 'drawing' | 'photo') {
+  const st = useStore.getState;
+  const imp = await importFile(f, mode);
+  const data = setRegionImage(mode, imp.image, imp.dataUrl, st().ui.gapClose);
+  let auto = 0;
+  if (imp.svgText) {
+    const masks = await svgPartMasks(imp.svgText, imp.image.width, imp.image.height);
+    masks.forEach((m, id) => data.masks.set(id, m));
+    auto = masks.size;
+  }
+  // 기본 스케일: 이미지 가로 ≈ 자전거 전장 1750mm 가정
+  const scale = 1750 / imp.image.width;
+  st().loadDoc({
+    name: f.name.replace(/\.[^.]+$/, ''),
+    source: { kind: mode, width: imp.image.width, height: imp.image.height, scale },
+    steps: [{ id: uid(), type: 'paint', label: '베이스', targetParts: 'all', paint: { color: '#f2f2ee', finish: 'solid' } }],
+  });
+  st().setUi({ tool: 'region', activePart: 'top_tube', hiddenParts: [], showLineArt: true, status: auto ? `SVG에서 파트 ${auto}개 자동 매핑됨` : '파트를 선택하고 이미지를 클릭해 영역을 지정하세요' });
+  st().bumpRegions();
+  // SVG 자동 매핑이 없으면 바로 자동 튜브 맞추기
+  if (!auto) runAutoDetect({ confirmReplace: false });
+}
+
+/** 파일 앞부분으로 종류 판별 (아이폰은 accept 를 무시하고 아무 파일이나 넘겨줄 수 있음) */
+async function sniff(f: File): Promise<'json' | 'svg' | 'pdf' | 'image'> {
+  const head = new Uint8Array(await f.slice(0, 512).arrayBuffer());
+  const text = new TextDecoder().decode(head).replace(/^\uFEFF/, '').trimStart();
+  if (text.startsWith('%PDF')) return 'pdf';
+  if (text.startsWith('{')) return 'json';
+  if (/^(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg/i.test(text) || /\.svg$/i.test(f.name)) return 'svg';
+  return 'image';
+}
+
 export function TopBar() {
   const name = useStore((s) => s.doc.name);
   const canUndo = useStore((s) => s.past.length > 0);
@@ -25,6 +59,13 @@ export function TopBar() {
 
   async function load(f: File) {
     try {
+      const kind = await sniff(f);
+      if (kind !== 'json') {
+        // 사진·도면을 골랐으면 그대로 새 프로젝트로 연다
+        st().setUi({ status: `불러오는 중… (${f.name || '파일'})` });
+        await openSourceFile(f, kind === 'image' ? 'photo' : 'drawing');
+        return;
+      }
       const json = JSON.parse(await f.text()) as ProjectFile;
       const doc = await deserialize(json, st().ui.gapClose);
       if (doc.source.kind === 'parametric') regionState.data = null;
@@ -42,8 +83,8 @@ export function TopBar() {
       <input className="proj-name" value={name} onChange={(e) => st().setDoc((d) => ({ ...d, name: e.target.value }), 'name')} />
       <button onClick={() => setDialog(true)}>새로 만들기</button>
       <button onClick={async () => st().setUi({ status: await saveToFile(st().doc) })} title="프로젝트 JSON 파일로 저장 (자동 저장은 브라우저에 계속됨)">저장</button>
-      <button onClick={() => loadRef.current?.click()}>불러오기</button>
-      <input ref={loadRef} type="file" accept=".json,application/json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) load(f); e.target.value = ''; }} />
+      <button onClick={() => loadRef.current?.click()} title="저장한 프로젝트(JSON) 또는 사진·도면 파일 열기">불러오기</button>
+      <input ref={loadRef} type="file" accept=".json,application/json,image/*,.svg,.pdf,application/pdf" className="file-offscreen" onChange={(e) => { const f = e.target.files?.[0]; if (f) load(f); e.target.value = ''; }} />
       <div className="add-wrap">
         <button onClick={() => setExportOpen(!exportOpen)}>내보내기 ▾</button>
         {exportOpen && <ExportMenu onClose={() => setExportOpen(false)} />}
@@ -154,30 +195,12 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
   const onFile = async (f: File, mode: 'drawing' | 'photo') => {
     setBusy(`불러오는 중… (${f.name || '사진'}, ${(f.size / 1048576).toFixed(1)}MB)`);
     try {
-      const imp = await importFile(f, mode);
-      const data = setRegionImage(mode, imp.image, imp.dataUrl, st().ui.gapClose);
-      let auto = 0;
-      if (imp.svgText) {
-        const masks = await svgPartMasks(imp.svgText, imp.image.width, imp.image.height);
-        masks.forEach((m, id) => data.masks.set(id, m));
-        auto = masks.size;
-      }
-      // 기본 스케일: 이미지 가로 ≈ 자전거 전장 1750mm 가정
-      const scale = 1750 / imp.image.width;
-      st().loadDoc({
-        name: f.name.replace(/\.[^.]+$/, ''),
-        source: { kind: mode, width: imp.image.width, height: imp.image.height, scale },
-        steps: [{ id: uid(), type: 'paint', label: '베이스', targetParts: 'all', paint: { color: '#f2f2ee', finish: 'solid' } }],
-      });
-      st().setUi({ tool: 'region', activePart: 'top_tube', hiddenParts: [], showLineArt: true, status: auto ? `SVG에서 파트 ${auto}개 자동 매핑됨` : '파트를 선택하고 이미지를 클릭해 영역을 지정하세요' });
-      st().bumpRegions();
+      await openSourceFile(f, mode);
       onClose();
-      // SVG 자동 매핑이 없으면 바로 자동 튜브 맞추기
-      if (!auto) runAutoDetect({ confirmReplace: false });
     } catch (e: any) {
       const msg = '파일을 열 수 없습니다: ' + (e?.message ?? e);
       setBusy(msg);
-      st().setUi({ status: msg });
+      useStore.getState().setUi({ status: msg });
     }
   };
 
