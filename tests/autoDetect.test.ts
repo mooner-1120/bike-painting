@@ -148,3 +148,28 @@ describe('튜브 가장자리 한쪽만 조절', () => {
     expect(ht.radius0).toBeGreaterThan(r.skeleton.radii['head_tube'][0]);
   }, 30000);
 });
+
+import { flushSeatTop, minTtJoin, baseLine } from '../src/sources/region/autoDetect';
+describe('경륜식 시트 클러스터 (시트튜브 끝 = 탑튜브 윗면)', () => {
+  const sk = {
+    joints: {
+      rearAxle: { x: 100, y: 600 }, frontAxle: { x: 1100, y: 600 }, bb: { x: 500, y: 620 },
+      seatTop: { x: 440, y: 150 }, headTop: { x: 980, y: 200 }, headBottom: { x: 1000, y: 330 },
+      ssJoin: 0.1, ttJoin: 0.12, forkBend: 0, ttHead: 0.12, dtHead: 0.15,
+    },
+    radii: { top_tube: [14, 14] as [number, number] },
+    wheels: [], facing: 'right' as const,
+  } as any;
+  it('탑튜브는 그대로, 시트튜브 끝이 탑튜브 윗면 높이로', () => {
+    const before = baseLine(sk.joints, 'top_tube');
+    const out = flushSeatTop(sk);
+    const after = baseLine(out.joints, 'top_tube');
+    expect(dist(after.P, before.P)).toBeLessThan(0.01);
+    expect(dist(after.Q, before.Q)).toBeLessThan(0.01);
+    // 시트튜브 끝에서 탑튜브 중심선까지 거리 = 반지름
+    const { P, Q } = after, s = out.joints.seatTop;
+    const d = Math.abs((Q.x - P.x) * (s.y - P.y) - (Q.y - P.y) * (s.x - P.x)) / Math.hypot(Q.x - P.x, Q.y - P.y);
+    expect(d).toBeCloseTo(14, 0);
+    expect(out.joints.ttJoin).toBeCloseTo(minTtJoin(out), 5);
+  });
+});

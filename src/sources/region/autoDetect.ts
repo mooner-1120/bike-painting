@@ -884,3 +884,35 @@ export const EDGE_KEYS = ['top_tube', 'down_tube', 'seat_tube', 'head_tube', 'se
 
 export type { Work, PKey };
 export { prepare };
+
+/**
+ * 탑튜브 접합 비율의 최솟값: 이보다 작으면 탑튜브 윗면이 시트튜브 끝보다 위로 튀어나옴.
+ * (경륜 프레임처럼 시트튜브 끝과 탑튜브 윗면이 맞붙는 '플러시' 위치가 이 값)
+ */
+export function minTtJoin(sk: Skeleton): number {
+  const j = sk.joints;
+  const ux = j.seatTop.x - j.bb.x, uy = j.seatTop.y - j.bb.y, st = Math.hypot(ux, uy) || 1;
+  const { P, Q } = baseLine(j, 'top_tube');
+  const vx = Q.x - P.x, vy = Q.y - P.y, vl = Math.hypot(vx, vy) || 1;
+  const sin = Math.abs(ux * vy - uy * vx) / (st * vl);
+  const r = sk.radii['top_tube']?.[0] ?? 0;
+  return Math.min(0.5, r / Math.max(0.2, sin) / st);
+}
+
+/** 시트튜브 끝을 탑튜브 윗면에 맞붙이기 (탑튜브는 그대로, 시트튜브 끝만 축을 따라 이동) */
+export function flushSeatTop(sk: Skeleton): Skeleton {
+  const out: Skeleton = structuredClone(sk);
+  const j = out.joints;
+  const J = lerp(j.seatTop, j.bb, j.ttJoin);
+  const ux = j.seatTop.x - j.bb.x, uy = j.seatTop.y - j.bb.y, st = Math.hypot(ux, uy) || 1;
+  const { P, Q } = baseLine(j, 'top_tube');
+  const vx = Q.x - P.x, vy = Q.y - P.y, vl = Math.hypot(vx, vy) || 1;
+  const sin = Math.max(0.2, Math.abs(ux * vy - uy * vx) / (st * vl));
+  const d = (out.radii['top_tube']?.[0] ?? 0) / sin;
+  j.seatTop = { x: J.x + (ux / st) * d, y: J.y + (uy / st) * d };
+  const nl = Math.hypot(j.seatTop.x - j.bb.x, j.seatTop.y - j.bb.y) || 1;
+  const keepSs = lerp(sk.joints.seatTop, sk.joints.bb, sk.joints.ssJoin);
+  j.ttJoin = d / nl;
+  j.ssJoin = Math.max(0, Math.min(0.7, ((keepSs.x - j.seatTop.x) * (j.bb.x - j.seatTop.x) + (keepSs.y - j.seatTop.y) * (j.bb.y - j.seatTop.y)) / (nl * nl)));
+  return out;
+}

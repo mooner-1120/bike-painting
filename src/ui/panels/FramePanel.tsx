@@ -6,6 +6,7 @@ import { PART_DEFS, partName } from '../../types';
 import { RegionEdit, rebuildLines, regionState } from '../../state/regions';
 import { scene } from '../../app/scene';
 import { AUTO_PARTS, applySkeleton, runAutoDetect } from '../../app/autoDetectRunner';
+import { flushSeatTop } from '../../sources/region/autoDetect';
 
 export function FramePanel() {
   const source = useStore((s) => s.doc.source);
@@ -194,6 +195,7 @@ function JointTools() {
       <button className={ui.tool === 'joints' ? 'primary' : ''} onClick={() => st().setUi({ tool: ui.tool === 'joints' ? 'pan' : 'joints' })}>
         🦴 {ui.tool === 'joints' ? '관절점 보정 끄기' : '관절점 끌어서 보정'}
       </button>
+      <button title="탑튜브는 그대로 두고 시트튜브 끝을 탑튜브 윗면까지 내려 맞붙입니다 (경륜·트랙 프레임)" onClick={() => applySkeleton(flushSeatTop(sk), { snap: false, pinned: [], keepRadii: true })}>⊤ 시트튜브 끝을 탑튜브에 맞붙이기</button>
       <label className="chk"><input type="checkbox" checked={ui.jointSnap} onChange={(e) => st().setUi({ jointSnap: e.target.checked })} />점을 놓으면 나머지를 경계에 자동 맞춤</label>
       <details>
         <summary>튜브 굵기 (mm)</summary>

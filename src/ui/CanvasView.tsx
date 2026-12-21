@@ -7,7 +7,7 @@ import { releaseCanvas } from '../sources/region/importImage';
 import { isCoarse } from '../app/useNarrow';
 import { getSourceLayers } from '../app/sourceLayers';
 import { applySkeleton } from '../app/autoDetectRunner';
-import { BEND_TUBES, EDGE_F, EDGE_KEYS, baseLine, bendMid, edgePoint, setTubeEdge, skeletonTubes, tubeFrame, type BendTube, type PKey, type Skeleton } from '../sources/region/autoDetect';
+import { BEND_TUBES, EDGE_F, EDGE_KEYS, baseLine, bendMid, edgePoint, minTtJoin, setTubeEdge, skeletonTubes, tubeFrame, type BendTube, type PKey, type Skeleton } from '../sources/region/autoDetect';
 import { compose, imageDataCanvas } from '../io/compose';
 import { axisPoint, projectToAxis } from '../engine/compile';
 import { RegionEdit, regionState } from '../state/regions';
@@ -796,7 +796,8 @@ function moveJoint(sk: Skeleton, key: JointHandle, w: Vec2) {
   if (key === 'ssJoin' || key === 'ttJoin') {
     const dx = j.bb.x - j.seatTop.x, dy = j.bb.y - j.seatTop.y;
     const t = ((w.x - j.seatTop.x) * dx + (w.y - j.seatTop.y) * dy) / (dx * dx + dy * dy || 1);
-    j[key] = Math.max(0, Math.min(0.7, t));
+    // 탑튜브는 시트튜브 끝 위로 튀어나오지 않음 (가장 위 = 경륜식으로 맞붙은 위치)
+    j[key] = Math.max(key === 'ttJoin' ? minTtJoin(sk) : 0, Math.min(0.7, t));
     return;
   }
   const pk = key as PKey;
@@ -818,7 +819,19 @@ function moveJoint(sk: Skeleton, key: JointHandle, w: Vec2) {
   j[pk] = { x: w.x, y: w.y };
   if (pk === 'seatTop' || pk === 'bb') {
     j.ssJoin = clamp(proj(j.seatTop, j.bb, keep.ss), 0, 0.7);
-    j.ttJoin = clamp(proj(j.seatTop, j.bb, keep.tt), 0, 0.7);
+    j.ttJoin = proj(j.seatTop, j.bb, keep.tt);
+    // 시트튜브 끝을 탑튜브까지 내리면 탑튜브는 그대로 두고 끝이 탑튜브 윗면에서 멈춤 (경륜식 맞붙임)
+    const lo = minTtJoin(sk);
+    if (j.ttJoin < lo) {
+      const tl = j.seatTop, ux = tl.x - j.bb.x, uy = tl.y - j.bb.y, st0 = Math.hypot(ux, uy) || 1;
+      const d = lo * st0; // 탑튜브 중심에서 시트튜브 끝까지 필요한 거리
+      const along = proj(j.bb, j.seatTop, keep.tt) * st0; // BB에서 탑튜브 중심까지
+      const L = along + d;
+      j.seatTop = { x: j.bb.x + (ux / st0) * L, y: j.bb.y + (uy / st0) * L };
+      j.ttJoin = clamp(proj(j.seatTop, j.bb, keep.tt), minTtJoin(sk), 0.7);
+      j.ssJoin = clamp(proj(j.seatTop, j.bb, keep.ss), 0, 0.7);
+    }
+    j.ttJoin = clamp(j.ttJoin, 0, 0.7);
   }
   if (pk === 'headTop' || pk === 'headBottom') {
     j.ttHead = clamp(proj(j.headTop, j.headBottom, keep.th), 0, 0.6);
