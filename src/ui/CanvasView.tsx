@@ -800,7 +800,35 @@ function moveJoint(sk: Skeleton, key: JointHandle, w: Vec2) {
     return;
   }
   const pk = key as PKey;
+  // 접합 위치와 휨은 비율로 저장돼 있어, 점만 옮기면 이어진 튜브의 접합점·휨까지 따라 변함.
+  // → 옮기기 전 절대 위치(접합점)와 절대 휨 크기(px)를 기억했다가 그대로 유지
+  const lp = (a: Vec2, b: Vec2, t: number) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  const proj = (a: Vec2, b: Vec2, p: Vec2) => {
+    const dx = b.x - a.x, dy = b.y - a.y;
+    return ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1);
+  };
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const ttHead = j.ttHead ?? 0.12, dtHead = j.dtHead ?? 0.15;
+  const keep = {
+    ss: lp(j.seatTop, j.bb, j.ssJoin), tt: lp(j.seatTop, j.bb, j.ttJoin),
+    th: lp(j.headTop, j.headBottom, ttHead), dh: lp(j.headBottom, j.headTop, dtHead),
+  };
+  const lenOf = (id: BendTube) => { const { P, Q } = baseLine(j, id); return Math.hypot(Q.x - P.x, Q.y - P.y) || 1; };
+  const sag = Object.fromEntries(BEND_TUBES.map((id) => [id, (j.bends?.[id] ?? 0) * lenOf(id)]));
   j[pk] = { x: w.x, y: w.y };
+  if (pk === 'seatTop' || pk === 'bb') {
+    j.ssJoin = clamp(proj(j.seatTop, j.bb, keep.ss), 0, 0.7);
+    j.ttJoin = clamp(proj(j.seatTop, j.bb, keep.tt), 0, 0.7);
+  }
+  if (pk === 'headTop' || pk === 'headBottom') {
+    j.ttHead = clamp(proj(j.headTop, j.headBottom, keep.th), 0, 0.6);
+    j.dtHead = clamp(proj(j.headBottom, j.headTop, keep.dh), 0, 0.6);
+  }
+  if (j.bends) {
+    const nb: typeof j.bends = {};
+    for (const id of BEND_TUBES) if (j.bends[id]) nb[id] = clamp(sag[id] / lenOf(id), -0.2, 0.2);
+    j.bends = nb;
+  }
   if (pk === 'rearAxle' && sk.wheels[0]) sk.wheels[sk.facing === 'right' ? 0 : 1].c = { ...w };
   if (pk === 'frontAxle' && sk.wheels[1]) sk.wheels[sk.facing === 'right' ? 1 : 0].c = { ...w };
 }
