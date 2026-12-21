@@ -105,6 +105,13 @@ describe('관절점 보정 (snapSkeleton)', () => {
     // 3) keepRadii: 굵기 유지
     const kept = snapSkeleton(wk, r.skeleton, input.wheelDiameterMm, { snap: false, pinned: [], keepRadii: true });
     expect(kept.skeleton.radii['down_tube']).toEqual(r.skeleton.radii['down_tube']);
+    // 4) 자동 맞춤 끔(기본): 옮긴 점 하나만 바뀌고 나머지 점·굵기는 전부 그대로
+    const one = snapSkeleton(wk, moved, input.wheelDiameterMm, { snap: false, pinned: ['headTop'], keepRadii: true });
+    const pts = (j: object) => Object.entries(j).filter(([, v]) => v && typeof v === 'object' && 'x' in v) as [string, Vec2][];
+    const before = new Map(pts(moved.joints));
+    for (const [k, v] of pts(one.skeleton.joints)) expect(dist(v, before.get(k)!)).toBeLessThan(0.01);
+    expect(JSON.stringify(one.skeleton.joints.bends ?? {})).toBe(JSON.stringify(moved.joints.bends ?? {}));
+    expect(one.skeleton.radii).toEqual(moved.radii);
   }, 30000);
 });
 

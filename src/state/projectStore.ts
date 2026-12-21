@@ -119,7 +119,7 @@ export const useStore = create<Store>((set, get) => ({
   ui: {
     selectedStepId: null, hoverPart: null, activePart: 'top_tube', tool: 'pan', upTo: null,
     compare: false, comparePos: 0.5, background: 'studio', showWheels: true, showLineArt: true,
-    showTape: true, edgeShadow: true, hiddenParts: [], brushSize: 14, wandTol: 0.08, wandRadius: 320, wheelDiameterMm: 680, autoBusy: false, jointSnap: true, selTube: null, scalePx: null, photoClean: 0.8, sourceBg: 'original', gapClose: 2,
+    showTape: true, edgeShadow: true, hiddenParts: [], brushSize: 14, wandTol: 0.08, wandRadius: 320, wheelDiameterMm: 680, autoBusy: false, jointSnap: false, selTube: null, scalePx: null, photoClean: 0.8, sourceBg: 'original', gapClose: 2,
     recentColors: [], regionVersion: 0, status: '', renderMs: 0, renderTick: 0,
   },
 

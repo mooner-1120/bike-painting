@@ -668,7 +668,9 @@ export function CanvasView() {
       const junction = !(key in JOINT_LABEL);
       const st = useStore.getState();
       if (key.startsWith('edge:')) { applySkeleton(sk, { snap: false, pinned: [], keepRadii: true }); return; }
-      applySkeleton(sk, { snap: st.ui.jointSnap && !junction, pinned: junction ? [] : [key as PKey] });
+      // 자동 맞춤을 켜지 않았으면 옮긴 점만 바뀌고, 다른 점·튜브 굵기는 그대로
+      const snap = st.ui.jointSnap && !junction;
+      applySkeleton(sk, { snap, pinned: junction ? [] : [key as PKey], keepRadii: !snap });
       return;
     }
     if (d?.kind === 'regionBrush') {
