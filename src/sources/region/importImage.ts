@@ -77,6 +77,37 @@ export async function imageFromDataURL(url: string, w: number, h: number): Promi
   return drawToImageData(im, w, h);
 }
 
+/**
+ * 사진 디코딩. 환경마다 막히는 길이 달라(앱 안 웹뷰의 blob: 차단, 오래된 사파리 등) 차례로 시도:
+ * 1) 파일 URL(blob:)  2) createImageBitmap  3) data URL
+ */
+async function decodeRaster(file: File, bg?: string): Promise<ImageData> {
+  const errors: string[] = [];
+  const draw = (src: CanvasImageSource, w0: number, h0: number) => {
+    const { w, h } = fitSize(w0 || 1600, h0 || 1000);
+    return drawToImageData(src, w, h, bg);
+  };
+  let url: string | null = null;
+  try {
+    url = URL.createObjectURL(file);
+    const im = await loadImage(url);
+    return draw(im, im.naturalWidth, im.naturalHeight);
+  } catch (e: any) { errors.push('blob: ' + (e?.message ?? e)); }
+  finally { if (url) URL.revokeObjectURL(url); }
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bm = await createImageBitmap(file);
+      try { return draw(bm, bm.width, bm.height); } finally { bm.close(); }
+    } catch (e: any) { errors.push('bitmap: ' + (e?.message ?? e)); }
+  }
+  try {
+    const im = await loadImage(await readAsDataURL(file));
+    return draw(im, im.naturalWidth, im.naturalHeight);
+  } catch (e: any) { errors.push('dataURL: ' + (e?.message ?? e)); }
+  console.warn('decodeRaster failed', errors);
+  throw new Error(`사진을 읽지 못했습니다 (${file.type || '형식 모름'}, ${(file.size / 1048576).toFixed(1)}MB). JPG/PNG 로 바꿔 보시거나, 아이폰이면 설정 → 카메라 → 포맷 → 높은 호환성. [${errors.map((x) => x.split(':')[0]).join('/')}]`);
+}
+
 export async function importFile(file: File, mode: 'drawing' | 'photo'): Promise<ImportedImage> {
   const name = file.name.toLowerCase();
   if (name.endsWith('.pdf') || file.type === 'application/pdf') {
@@ -97,16 +128,13 @@ export async function importFile(file: File, mode: 'drawing' | 'photo'): Promise
   }
   const isSvg = name.endsWith('.svg') || file.type === 'image/svg+xml';
   const svgText = isSvg ? await file.text() : undefined;
-  // 사진은 파일에서 바로 읽음 (수십 MB 짜리 data URL 문자열을 만들지 않음)
-  const objUrl = isSvg ? null : URL.createObjectURL(file);
   let image: ImageData;
-  try {
-    const im = await loadImage(isSvg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText!) : objUrl!);
+  if (isSvg) {
+    const im = await loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgText!));
     const { w, h } = fitSize(im.naturalWidth || 1600, im.naturalHeight || 1000);
     image = drawToImageData(im, w, h, mode === 'drawing' ? '#ffffff' : undefined);
-    im.src = '';
-  } finally {
-    if (objUrl) URL.revokeObjectURL(objUrl);
+  } else {
+    image = await decodeRaster(file, mode === 'drawing' ? '#ffffff' : undefined);
   }
   return {
     image,
